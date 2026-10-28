@@ -24,7 +24,15 @@ internal sealed class ShellWorker : IDisposable
     public void Dispose() => _dispatcher.BeginInvokeShutdown(DispatcherPriority.Background);
 }
 
-internal sealed record UndoStep(ShellChange Change, string? Signature, string? TargetBackup, string? SourceBackup);
+internal sealed record UndoRebase(UndoStep Previous, string? ContentBefore);
+internal sealed class UndoStep(ShellChange change, string? signature, string? targetBackup, string? sourceBackup, List<UndoRebase> rebases)
+{
+    internal ShellChange Change { get; } = change;
+    internal string? Signature { get; set; } = signature;
+    internal string? TargetBackup { get; } = targetBackup;
+    internal string? SourceBackup { get; } = sourceBackup;
+    internal List<UndoRebase> Rebases { get; } = rebases;
+}
 internal sealed class FileOperations : IDisposable
 {
     private readonly ShellWorker _worker = new();
@@ -35,6 +43,7 @@ internal sealed class FileOperations : IDisposable
     internal List<ShellChange> LastUndone { get; } = [];
     internal FileOperations(Func<string, bool> allowed) => _allowed = allowed;
     internal Task<List<ShellChange>> ExecuteAsync(IReadOnlyList<ShellRequest> requests, nint owner) => _worker.Run(() => Execute(requests, owner));
+    internal Task DrainAsync() => _worker.Run(() => true);
     private List<ShellChange> Execute(IReadOnlyList<ShellRequest> requests, nint owner)
     {
         var steps = new List<UndoStep>(); var completed = new List<ShellChange>();
@@ -59,6 +68,7 @@ internal sealed class FileOperations : IDisposable
                     request = request with { Name = name }; expected = Path.Combine(request.Destination!, name);
                 }
                 if (request.Destination != null && Directory.Exists(request.Source) && IsInside(request.Destination, request.Source)) throw new IOException("不能把文件夹放进它自己或它的子目录。");
+                var rebases = CaptureRebases(request, expected, steps);
                 string? targetBackup = null, sourceBackup = null;
                 bool existed = expected != null && Exists(expected);
                 string? beforeSignature = existed ? Signature(expected) : null;
@@ -73,12 +83,12 @@ internal sealed class FileOperations : IDisposable
                     foreach (var change in changes)
                     {
                         bool replaced = expected != null && Same(expected, change.Actual);
-                        steps.Add(new(change, Signature(change.Actual), replaced ? targetBackup : null, replaced ? sourceBackup : null)); completed.Add(change);
+                        steps.Add(new(change, change.Action == FileAction.Recycle ? null : Signature(change.Actual), replaced ? targetBackup : null, replaced ? sourceBackup : null, rebases)); completed.Add(change);
                     }
                     if (changes.Count == 0 && expected != null && Exists(expected) && (!existed || beforeSignature != Signature(expected) || (request.Action == FileAction.Move && !Exists(request.Source))))
                     {
                         var merged = new ShellChange(request.Action, request.Source, expected, null, 0);
-                        steps.Add(new(merged, Signature(expected), targetBackup, sourceBackup)); completed.Add(merged);
+                        steps.Add(new(merged, Signature(expected), targetBackup, sourceBackup, rebases)); completed.Add(merged);
                     }
                 }
                 catch
@@ -87,7 +97,7 @@ internal sealed class FileOperations : IDisposable
                     if (expected != null && Exists(expected) && (!existed || targetBackup != null))
                     {
                         var partial = new ShellChange(request.Action, request.Source, expected, null, unchecked((int)0x800704C7));
-                        steps.Add(new(partial, Signature(expected), targetBackup, sourceBackup));
+                        steps.Add(new(partial, Signature(expected), targetBackup, sourceBackup, rebases));
                     }
                     throw;
                 }
@@ -95,6 +105,26 @@ internal sealed class FileOperations : IDisposable
             return completed;
         }
         finally { if (steps.Count > 0) _undo.Push(steps); }
+    }
+    private List<UndoRebase> CaptureRebases(ShellRequest request, string? expected, List<UndoStep> current)
+    {
+        bool Related(string first, string second) => IsInside(first, second) || IsInside(second, first);
+        bool Mutates(string path) =>
+            ((request.Action is FileAction.Move or FileAction.Rename or FileAction.Recycle) && Related(path, request.Source)) ||
+            (expected != null && Related(path, expected));
+        var result = new List<UndoRebase>();
+        foreach (var group in _undo.SelectMany(transaction => transaction).Concat(current)
+            .Where(step => step.Change.Actual != null && step.Signature != null && Mutates(step.Change.Actual))
+            .GroupBy(step => (Path.GetFullPath(step.Change.Actual!).ToUpperInvariant(), step.Signature)))
+        {
+            string path = group.First().Change.Actual!;
+            if (!MatchesSignature(path, group.Key.Signature)) continue;
+            // Only chained mutations need a content snapshot. Ordinary large-file operations stay metadata-only.
+            string? content = Signature(path, true);
+            if (content == null || !content.StartsWith("content:", StringComparison.Ordinal) || !MatchesSignature(path, group.Key.Signature)) continue;
+            result.AddRange(group.Select(previous => new UndoRebase(previous, content)));
+        }
+        return result;
     }
     private string Backup(string path, nint owner)
     {
@@ -112,7 +142,7 @@ internal sealed class FileOperations : IDisposable
         for (int index = steps.Count - 1; index >= 0; index--)
         {
             var step = steps[index]; var change = step.Change;
-            if (change.Action != FileAction.Recycle && Signature(change.Actual) != step.Signature && !confirm("“" + Path.GetFileName(change.Actual) + "”在操作后发生了变化。继续撤销可能移动这些后来的修改；被移除的内容仍会放进回收站。是否继续？")) return false;
+            if (change.Action != FileAction.Recycle && !MatchesSignature(change.Actual, step.Signature) && !confirm("“" + Path.GetFileName(change.Actual) + "”已发生变化，或暂时无法核对。是否仍要撤销？撤销中移除的内容会进入回收站。")) return false;
             if (change.Action == FileAction.Recycle)
             {
                 if (change.Recycled == null) throw new IOException("回收站未提供此项目的恢复信息。");
@@ -140,6 +170,17 @@ internal sealed class FileOperations : IDisposable
                 EnsureParent(change.Original, confirm);
                 Require(ShellInterop.Perform([new(FileAction.Move, change.Actual, Path.GetDirectoryName(change.Original), Path.GetFileName(change.Original))], owner));
             }
+            foreach (var group in step.Rebases.GroupBy(rebase => (rebase.Previous.Change.Actual, rebase.ContentBefore)))
+            {
+                string path = group.Key.Actual!;
+                // Rebase only when the complete earlier content and attributes are restored.
+                // This preserves warnings for unrelated or concurrent external modifications.
+                if (Signature(path, true) == group.Key.ContentBefore)
+                {
+                    string? restoredSignature = Signature(path);
+                    foreach (var rebase in group) rebase.Previous.Signature = restoredSignature;
+                }
+            }
             steps.RemoveAt(index);
             if (change.Action == FileAction.Move || change.Action == FileAction.Rename) LastUndone.Add(new(change.Action, change.Actual!, change.Original, null, 0));
             if (change.Action == FileAction.Recycle) LastUndone.Add(new(FileAction.Move, change.Recycled!, change.Original, null, 0));
@@ -159,12 +200,33 @@ internal sealed class FileOperations : IDisposable
     internal Task ClearAsync() => _worker.Run(() =>
     {
         _undo.Clear();
-        if (Directory.Exists(_journalRoot) && IsInside(_journalRoot, Path.Combine(Paths.Data, "undo"))) Directory.Delete(_journalRoot, true);
+        try { DeleteJournalDirectory(_journalRoot, Path.Combine(Paths.Data, "undo")); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { Paths.Log("Undo cache cleanup: " + error.Message); }
         return true;
     });
+    internal static void DeleteJournalDirectory(string directory, string allowedRoot)
+    {
+        if (Same(directory, allowedRoot) || !IsInside(directory, allowedRoot)) throw new IOException("撤销副本清理范围无效。");
+        if (!Directory.Exists(directory)) return;
+        void Remove(string path)
+        {
+            var attributes = File.GetAttributes(path);
+            bool folder = (attributes & FileAttributes.Directory) != 0;
+            if ((attributes & FileAttributes.ReparsePoint) != 0)
+            {
+                if (folder) Directory.Delete(path); else File.Delete(path);
+                return;
+            }
+            if (folder) foreach (string child in Directory.EnumerateFileSystemEntries(path)) Remove(child);
+            if ((attributes & FileAttributes.ReadOnly) != 0) File.SetAttributes(path, attributes & ~FileAttributes.ReadOnly);
+            if (folder) Directory.Delete(path); else File.Delete(path);
+        }
+        Remove(directory);
+    }
     internal static bool Same(string? first, string? second) => first != null && second != null && string.Equals(Path.GetFullPath(first), Path.GetFullPath(second), StringComparison.OrdinalIgnoreCase);
     internal static bool IsInside(string path, string root) => Same(path, root) || Path.GetFullPath(path).StartsWith(Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
     internal static bool Exists(string path) => File.Exists(path) || Directory.Exists(path);
+    internal static bool MatchesSignature(string? path, string? expected) => Signature(path, expected?.StartsWith("content:", StringComparison.Ordinal) == true) == expected;
     internal static string FreeCopyName(string source, string target)
     {
         bool folder = Directory.Exists(source); string extension = folder ? "" : Path.GetExtension(source);
@@ -175,7 +237,7 @@ internal sealed class FileOperations : IDisposable
             if (!Exists(Path.Combine(target, name))) return name;
         }
     }
-    internal static string? Signature(string? path)
+    internal static string? Signature(string? path, bool contentOnly = false)
     {
         if (path == null || !Exists(path)) return null;
         try
@@ -186,19 +248,25 @@ internal sealed class FileOperations : IDisposable
                 var attributes = File.GetAttributes(item);
                 hash.AppendData(Encoding.UTF8.GetBytes(Path.GetRelativePath(path, item) + ":" + (int)attributes + "\n"));
                 if ((attributes & FileAttributes.ReparsePoint) != 0) throw new IOException("不递归读取链接目录。");
+                if (!contentOnly)
+                {
+                    if (!FileChangeStamp.TryRead(item, out string stamp)) throw new NotSupportedException();
+                    hash.AppendData(Encoding.UTF8.GetBytes(stamp + "\n"));
+                }
                 if (Directory.Exists(item))
                 {
                     foreach (string child in Directory.EnumerateFileSystemEntries(item).Order(StringComparer.OrdinalIgnoreCase)) Add(child);
                 }
-                else
+                else if (contentOnly)
                 {
                     using var stream = new FileStream(item, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                     byte[] buffer = new byte[65536]; int count;
                     while ((count = stream.Read(buffer)) != 0) hash.AppendData(buffer.AsSpan(0, count));
                 }
             }
-            Add(path); return Convert.ToHexString(hash.GetHashAndReset());
+            Add(path); return (contentOnly ? "content:" : "metadata:") + Convert.ToHexString(hash.GetHashAndReset());
         }
+        catch (NotSupportedException) when (!contentOnly) { return Signature(path, true); }
         catch (IOException) { return "unverified:" + Guid.NewGuid().ToString("N"); }
         catch (UnauthorizedAccessException) { return "unverified:" + Guid.NewGuid().ToString("N"); }
     }

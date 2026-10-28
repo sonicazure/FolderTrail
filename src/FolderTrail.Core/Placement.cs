@@ -74,6 +74,18 @@ public static class PanelPlacement
         Math.Clamp(rect.Y, area.Y, Math.Max(area.Y, area.Bottom - rect.Height)), rect.Width, rect.Height);
 }
 
+public static class PointerTipPlacement
+{
+    public static ScreenRect Place(ScreenPoint pointer, ScreenSize size, ScreenRect area, double gap)
+    {
+        double width = Math.Min(size.Width, area.Width), height = Math.Min(size.Height, area.Height);
+        double x = pointer.X + gap, y = pointer.Y + gap;
+        if (x + width > area.Right) x = pointer.X - width - gap;
+        if (y + height > area.Bottom) y = pointer.Y - height - gap;
+        return new(Math.Clamp(x, area.X, area.Right - width), Math.Clamp(y, area.Y, area.Bottom - height), width, height);
+    }
+}
+
 public static class DirectionGesture
 {
     public static ExpandDirection? Resolve(ScreenPoint iconCenter, ScreenPoint downPoint,

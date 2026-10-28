@@ -1,11 +1,13 @@
 using System;
 using System.Collections.Concurrent;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Data;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -18,18 +20,20 @@ internal static class Paths
     internal static string Data => Path.Combine(AppContext.BaseDirectory, "data");
     internal static string ProjectRoot
     {
-        get
-        {
-            for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory != null; directory = directory.Parent)
-                if (File.Exists(Path.Combine(directory.FullName, ".foldertrail-project"))) return directory.FullName;
-            return AppContext.BaseDirectory;
-        }
+        get => ResolveProjectRoot(AppContext.BaseDirectory);
+    }
+    internal static string ResolveProjectRoot(string baseDirectory)
+    {
+        var directory = new DirectoryInfo(baseDirectory);
+        if (directory.Name.Equals("app", StringComparison.OrdinalIgnoreCase) && directory.Parent is { } parent && File.Exists(Path.Combine(parent.FullName, ".foldertrail-project"))) return parent.FullName;
+        return directory.FullName;
     }
     internal static string DemoRoot => Path.Combine(ProjectRoot, "test-data", "径览测试资料");
     internal static void Log(string message)
     {
         try { Directory.CreateDirectory(Data); File.AppendAllText(Path.Combine(Data, "FolderTrail.log"), DateTimeOffset.Now.ToString("O") + " " + message + Environment.NewLine); }
         catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
     internal static void WriteAtomic(string path, string content)
     {
@@ -75,29 +79,56 @@ internal sealed class Preferences
         catch (Exception error) { Paths.Log("Settings load: " + error.Message); return new(); }
     }
     internal void Save() => Paths.WriteAtomic(Path.Combine(Paths.Data, "settings.json"), JsonSerializer.Serialize(this, Json));
+    internal Preferences Copy() => (Preferences)MemberwiseClone();
 }
 
 internal static class Palette
 {
-    internal static string Theme { get; set; } = "System";
+    private static string _theme = "System";
+    internal static string Theme { get => _theme; set { if (_theme != value) { _theme = value; Refresh(); } } }
     private static bool? _systemDark;
+    private static readonly ThemeColors Colors = new();
+    private static readonly ConcurrentDictionary<string, Brush> Brushes = new();
+    internal static event Action? Changed;
     internal static bool Dark => Theme == "Dark" || (Theme != "Light" && (_systemDark ??= ReadSystemDark()));
-    internal static void Refresh() => _systemDark = null;
+    internal static void Refresh() { _systemDark = null; Colors.Notify(); Changed?.Invoke(); }
     private static bool ReadSystemDark()
     {
         try { return Convert.ToInt32(Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme", 1)) == 0; } catch { return false; }
     }
-    internal static Brush Background => ColorBrush(Dark ? "#242321" : "#FFFEFB");
-    internal static Brush Foreground => new SolidColorBrush(Dark ? Color.FromRgb(244, 244, 244) : Color.FromRgb(28, 28, 28));
-    internal static Brush Muted => new SolidColorBrush(Dark ? Color.FromRgb(177, 177, 177) : Color.FromRgb(100, 100, 100));
-    internal static Brush Border => ColorBrush(Dark ? "#554B3C" : "#DCCEBA");
-    internal static Brush Header => ColorBrush(Dark ? "#302B23" : "#FFF4E5");
-    internal static Brush Accent => ColorBrush(Dark ? "#E6B768" : "#E6AE43");
-    internal static Brush BranchFill => ColorBrush(Dark ? "#55412A" : "#F1DCC0");
-    internal static Brush HoverFill => ColorBrush(Dark ? "#39352F" : "#F6EFE6");
-    internal static Brush SelectionFill => ColorBrush(Dark ? "#334C64" : "#DDEBFA");
-    internal static Brush ScrollThumb => ColorBrush(Dark ? "#766B5C" : "#CDBDA5");
-    private static Brush ColorBrush(string value) { var brush = (SolidColorBrush)new BrushConverter().ConvertFromString(value)!; brush.Freeze(); return brush; }
+    internal static Brush Background => For(nameof(ThemeColors.Background));
+    internal static Brush Foreground => For(nameof(ThemeColors.Foreground));
+    internal static Brush Muted => For(nameof(ThemeColors.Muted));
+    internal static Brush Border => For(nameof(ThemeColors.Border));
+    internal static Brush Header => For(nameof(ThemeColors.Header));
+    internal static Brush Accent => For(nameof(ThemeColors.Accent));
+    internal static Brush BranchFill => For(nameof(ThemeColors.BranchFill));
+    internal static Brush HoverFill => For(nameof(ThemeColors.HoverFill));
+    internal static Brush SelectionFill => For(nameof(ThemeColors.SelectionFill));
+    internal static Brush ScrollThumb => For(nameof(ThemeColors.ScrollThumb));
+    private static Brush For(string name) => Brushes.GetOrAdd(name, property =>
+    {
+        var brush = new SolidColorBrush();
+        // A bound brush remains live even after WPF seals a row or scrollbar style.
+        BindingOperations.SetBinding(brush, SolidColorBrush.ColorProperty, new Binding(property) { Source = Colors, Mode = BindingMode.OneWay });
+        return brush;
+    });
+    private sealed class ThemeColors : INotifyPropertyChanged
+    {
+        public event PropertyChangedEventHandler? PropertyChanged;
+        internal void Notify() => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(null));
+        private static Color Choose(string dark, string light) => (Color)ColorConverter.ConvertFromString(Palette.Dark ? dark : light);
+        public Color Background => Choose("#242321", "#FFFEFB");
+        public Color Foreground => Choose("#F4F4F4", "#1C1C1C");
+        public Color Muted => Choose("#B1B1B1", "#646464");
+        public Color Border => Choose("#554B3C", "#DCCEBA");
+        public Color Header => Choose("#302B23", "#FFF4E5");
+        public Color Accent => Choose("#E6B768", "#E6AE43");
+        public Color BranchFill => Choose("#55412A", "#F1DCC0");
+        public Color HoverFill => Choose("#39352F", "#F6EFE6");
+        public Color SelectionFill => Choose("#334C64", "#DDEBFA");
+        public Color ScrollThumb => Choose("#766B5C", "#CDBDA5");
+    }
 }
 
 internal sealed record FileEntry(string FullPath, string Name, bool IsDirectory, ImageSource? Icon, DateTime Modified = default, long Length = 0);
@@ -130,6 +161,8 @@ internal static class Demo
     {
         string root = Paths.DemoRoot;
         Directory.CreateDirectory(root);
+        string marker = Path.Combine(root, ".foldertrail-seeded");
+        if (File.Exists(marker)) return;
         string[] branches = ["01 项目资料/01 研究计划/01 第一轮材料", "01 项目资料/01 研究计划/02 第二轮材料", "01 项目资料/02 参考资料/01 文献摘录", "02 阅读与笔记/01 待读/01 本周"];
         foreach (string branch in branches)
         {
@@ -140,7 +173,9 @@ internal static class Demo
         Seed(root, 28);
         Seed(Path.Combine(root, "01 项目资料"), 22);
         Seed(Path.Combine(root, "01 项目资料", "01 研究计划"), 22);
-        WriteIfMissing(Path.Combine(root, "使用说明.txt"), "这些是 FolderTrail 专用测试文件。\r\n可用它们测试四层展开、定向拖动、滚动和自动隐藏后的恢复。\r\n原型阶段尚未开放移动、删除和重命名。\r\n");
+        WriteIfMissing(Path.Combine(root, "使用说明.txt"), "这些是 FolderTrail 专用测试文件。\r\n可测试四层展开、定向拖动、滚动、状态恢复，以及复制、移动、回收站、重命名和撤销。\r\n测试资料只在首次运行时生成；删除的测试文件不会在重启后重新出现。\r\n");
+        File.WriteAllText(marker, "FolderTrail demo seeded once.\r\n");
+        File.SetAttributes(marker, FileAttributes.Hidden);
     }
     private static void Seed(string directory, int count)
     {
@@ -152,27 +187,33 @@ internal static class Demo
     private static void WriteIfMissing(string path, string text) { if (!File.Exists(path)) File.WriteAllText(path, text); }
     internal static bool IsAllowed(string path)
     {
+        if (!Path.IsPathFullyQualified(path)) return false;
         string root = Path.GetFullPath(Paths.DemoRoot).TrimEnd(Path.DirectorySeparatorChar);
         string full = Path.GetFullPath(path);
         if (!full.Equals(root, StringComparison.OrdinalIgnoreCase) && !full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) return false;
-        for (string? item = full; item != null && FileOperations.IsInside(item, root); item = Path.GetDirectoryName(item))
-        {
-            if ((File.Exists(item) || Directory.Exists(item)) && (File.GetAttributes(item) & FileAttributes.ReparsePoint) != 0) return false;
-            if (item.Equals(root, StringComparison.OrdinalIgnoreCase)) break;
-        }
-        return true;
+        return AccessPolicy.IsPlainLocalPath(full);
     }
-    internal static void CreateShortcut()
+    internal static string CreateShortcut(string? directory = null)
     {
-        string shortcutPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), ShortcutName + ".lnk");
-        if (File.Exists(shortcutPath)) return;
+        directory ??= Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
         var type = Type.GetTypeFromProgID("WScript.Shell") ?? throw new InvalidOperationException("无法创建测试快捷方式。");
         dynamic shell = Activator.CreateInstance(type)!;
         object? shortcutObject = null;
         try
         {
+            string shortcutPath;
+            for (int index = 1; ; index++)
+            {
+                shortcutPath = Path.Combine(directory, ShortcutName + (index == 1 ? "" : $" ({index})") + ".lnk");
+                if (!File.Exists(shortcutPath) && !Directory.Exists(shortcutPath)) break;
+                if (!File.Exists(shortcutPath) || (File.GetAttributes(shortcutPath) & FileAttributes.ReparsePoint) != 0) continue;
+                dynamic existing = shell.CreateShortcut(shortcutPath);
+                try { if ((string)existing.Description == "FolderTrail 专用测试目录") break; }
+                finally { Marshal.FinalReleaseComObject(existing); }
+            }
             dynamic shortcut = shell.CreateShortcut(shortcutPath); shortcutObject = shortcut;
-            shortcut.TargetPath = Paths.DemoRoot; shortcut.Description = "FolderTrail 专用测试目录"; shortcut.Save();
+            shortcut.TargetPath = Paths.DemoRoot; shortcut.Description = "FolderTrail 专用测试目录"; shortcut.WorkingDirectory = Paths.DemoRoot; shortcut.Save();
+            return shortcutPath;
         }
         finally
         {

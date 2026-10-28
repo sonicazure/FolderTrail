@@ -1,0 +1,81 @@
+{
+  "Version": "0.2.1",
+  "RecordedAtUtc": "2026-10-28T17:30:16.1242513+00:00",
+  "CoreChecks": 75,
+  "DistinctCurrentChecks": 204,
+  "Reports": [
+    {
+      "Report": "interaction-checks.json",
+      "Checks": 68,
+      "Failed": 0,
+      "Error": null,
+      "Root": "D:\\Coding Project\\FolderTrail\\test-data\\径览测试资料",
+      "Performance": [
+        {
+          "grid": false,
+          "items": 1000,
+          "loadMilliseconds": 119.3245
+        },
+        {
+          "grid": true,
+          "items": 1000,
+          "loadMilliseconds": 117.4873
+        }
+      ]
+    },
+    {
+      "Report": "shell-checks.json",
+      "Checks": 61,
+      "Failed": 0,
+      "Error": null,
+      "Root": null,
+      "Performance": [
+        {
+          "bytes": 134217728,
+          "metadataBackend": true,
+          "signatureMilliseconds": 0.1443,
+          "contentHashMilliseconds": 99.3638
+        }
+      ]
+    },
+    {
+      "Report": "portable-interaction-checks.json",
+      "Checks": 68,
+      "Failed": 0,
+      "Error": null,
+      "Root": "D:\\Coding Project\\FolderTrail\\artifacts\\package-667c7d225f8b4b719ff3ca31e8a69158\\FolderTrail\\test-data\\径览测试资料",
+      "Performance": [
+        {
+          "grid": false,
+          "items": 1000,
+          "loadMilliseconds": 148.334
+        },
+        {
+          "grid": true,
+          "items": 1000,
+          "loadMilliseconds": 127.5427
+        }
+      ]
+    }
+  ],
+  "CurrentNativeConflictRegression": {
+    "Status": "interrupted",
+    "LastPhase": "failed",
+    "CompletedChecks": 8,
+    "IncludedInCurrentTotal": false
+  },
+  "PreviousNativeConflictBaseline": {
+    "Version": "0.2.0",
+    "PassedChecks": 10
+  },
+  "Package": {
+    "ApplicationSha256": "E0BC59559BBF85952F76081C55FF853E2DF18E73E8263544D435A29D798DF607",
+    "Entries": 475,
+    "MatchesCurrentApplication": true,
+    "Sha256": "CFB5AB72A0EC12803D61135E07D7C3604C385F28A2328F3C64CC293CCABB2E8F",
+    "Bytes": 76196484,
+    "File": "FolderTrail-0.2.1-portable.zip",
+    "ExcludesSettingsLogsTestDataAndSdk": true
+  },
+  "Note": "WPF windows and native file operations are separate from physical mouse, full desktop drag and keyboard focus acceptance. Portable window checks repeat the same cases and are not added twice."
+}

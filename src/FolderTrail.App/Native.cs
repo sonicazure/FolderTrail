@@ -24,15 +24,19 @@ internal static class Native
     [DllImport("user32.dll")] private static extern nint MonitorFromPoint(POINT point, uint flags);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool GetMonitorInfo(nint monitor, ref MONITORINFO info);
     [DllImport("user32.dll")] private static extern uint GetDpiForSystem();
+    [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
+    [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
     [DllImport("user32.dll")] internal static extern nint SetWindowsHookEx(int kind, HookCallback callback, nint module, uint thread);
     [DllImport("user32.dll")] internal static extern bool UnhookWindowsHookEx(nint hook);
     [DllImport("user32.dll")] internal static extern nint CallNextHookEx(nint hook, int code, nint message, nint data);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] internal static extern nint GetModuleHandle(string? name);
-    [DllImport("user32.dll")] private static extern nint SendMessage(nint window, uint message, nint wParam, nint lParam);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern nint SendMessageTimeout(nint window, uint message, nint wParam, nint lParam, uint flags, uint timeout, out nint result);
     [DllImport("user32.dll")] private static extern bool ScreenToClient(nint window, ref POINT point);
     [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(nint window, int attribute, ref int value, int size);
 
     internal static double Scale => Math.Max(1, GetDpiForSystem() / 96d);
+    internal static bool PrimaryButtonDown => (GetAsyncKeyState(GetSystemMetrics(23) == 0 ? 1 : 2) & 0x8000) != 0;
+    internal static bool ModifiersDown => (GetAsyncKeyState(0x10) & 0x8000) != 0 || (GetAsyncKeyState(0x11) & 0x8000) != 0 || (GetAsyncKeyState(0x12) & 0x8000) != 0 || (GetAsyncKeyState(0x5B) & 0x8000) != 0 || (GetAsyncKeyState(0x5C) & 0x8000) != 0;
     internal static ScreenPoint Cursor() { GetCursorPos(out var p); return new(p.X, p.Y); }
     private static string Class(nint window) { var name = new StringBuilder(256); GetClassName(window, name, 256); return name.ToString(); }
     internal static bool IsDesktop(ScreenPoint point)
@@ -62,14 +66,15 @@ internal static class Native
         GetMonitorInfo(monitor, ref info);
         return new(info.Work.Left, info.Work.Top, info.Work.Right - info.Work.Left, info.Work.Bottom - info.Work.Top);
     }
-    internal static void EndDesktopPress(ScreenPoint down)
+    internal static bool EndDesktopPress(ScreenPoint down)
     {
         var p = new POINT { X = (int)down.X, Y = (int)down.Y };
         var window = WindowFromPoint(p);
-        if (Class(window) != "SysListView32") return;
+        if (Class(window) != "SysListView32") return false;
         ScreenToClient(window, ref p);
-        SendMessage(window, 0x001F, 0, 0); // Cancel the original list-view tracking, without moving an icon.
-        SendMessage(window, 0x0202, 0, (nint)((p.Y << 16) | (p.X & 0xffff)));
+        // Bound cross-process waits so an unresponsive Explorer cannot freeze our input listener.
+        if (SendMessageTimeout(window, 0x001F, 0, 0, 0x0002 | 0x0020, 80, out _) == 0) return false;
+        return SendMessageTimeout(window, 0x0202, 0, (nint)((p.Y << 16) | (p.X & 0xffff)), 0x0002 | 0x0020, 80, out _) != 0;
     }
     internal static void DarkTitle(nint handle, bool dark)
     {
@@ -84,7 +89,7 @@ internal sealed class InputHooks : IDisposable
     private readonly Func<int, ScreenPoint, bool> _mouse;
     private readonly Func<bool> _escape;
     private nint _mouseHook, _keyboardHook;
-    private bool _escapeDown;
+    private bool _escapeDown, _escapeConsumed;
     internal InputHooks(Func<int, ScreenPoint, bool> mouse, Func<bool> escape)
     {
         _mouse = mouse; _escape = escape;
@@ -92,7 +97,7 @@ internal sealed class InputHooks : IDisposable
         var module = Native.GetModuleHandle(null);
         _mouseHook = Native.SetWindowsHookEx(14, _mouseCallback, module, 0);
         _keyboardHook = Native.SetWindowsHookEx(13, _keyboardCallback, module, 0);
-        if (_mouseHook == 0 || _keyboardHook == 0) throw new InvalidOperationException("无法启用鼠标/键盘监听。请退出后重试。必要时可使用主窗口的测试入口。");
+        if (_mouseHook == 0 || _keyboardHook == 0) { Dispose(); throw new InvalidOperationException("无法启用鼠标/键盘监听，请退出后重试。"); }
     }
     private nint MouseProc(int code, nint message, nint data)
     {
@@ -110,11 +115,16 @@ internal sealed class InputHooks : IDisposable
             var item = Marshal.PtrToStructure<Native.KeyboardData>(data);
             if (item.Key == 0x1B)
             {
-                if (message == 0x101 || message == 0x105) _escapeDown = false;
+                if (message == 0x101 || message == 0x105)
+                {
+                    bool consumed = _escapeConsumed; _escapeDown = false; _escapeConsumed = false;
+                    if (consumed) return 1;
+                }
                 else if (message == 0x100 || message == 0x104)
                 {
                     bool repeated = _escapeDown; _escapeDown = true;
-                    if (!repeated && Native.CanHandleEscape() && _escape()) return 1;
+                    if (!repeated) _escapeConsumed = Native.CanHandleEscape() && _escape();
+                    if (_escapeConsumed) return 1;
                 }
             }
         }

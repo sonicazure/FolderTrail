@@ -3,14 +3,16 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 
 namespace FolderTrail;
 
 internal static class NameDialog
 {
-    internal static string? Ask(Window owner, string title, string current)
+    internal static string? Ask(Window owner, string title, string current, bool fileName = false)
     {
-        var dialog = new Window { Owner = owner, Title = title, Width = 420, SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterOwner, ResizeMode = ResizeMode.NoResize, Background = Palette.Background, Foreground = Palette.Foreground, ShowInTaskbar = Program.UiCheck };
+        var dialog = new Window { Owner = owner, Icon = owner.Icon, Title = title, Width = 420, SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterOwner, ResizeMode = ResizeMode.NoResize, Background = Palette.Background, Foreground = Palette.Foreground, ShowInTaskbar = Program.UiCheck };
+        dialog.SourceInitialized += (_, _) => Native.DarkTitle(new WindowInteropHelper(dialog).Handle, Palette.Dark);
         var content = new StackPanel { Margin = new Thickness(20) }; dialog.Content = content;
         content.Children.Add(new TextBlock { Text = title, Margin = new Thickness(0, 0, 0, 12) });
         var text = new TextBox { Text = current, Padding = new Thickness(6), MinWidth = 300 };
@@ -28,7 +30,7 @@ internal static class NameDialog
             { error.Text = "请输入有效的 Windows 文件名，不要包含路径或末尾空格。"; return; }
             result = value; dialog.DialogResult = true;
         };
-        dialog.Loaded += (_, _) => { text.Focus(); int dot = current.LastIndexOf('.'); text.Select(0, dot > 0 ? dot : current.Length); Keyboard.Focus(text); };
+        dialog.Loaded += (_, _) => { text.Focus(); int dot = current.LastIndexOf('.'); text.Select(0, fileName && dot > 0 ? dot : current.Length); Keyboard.Focus(text); };
         return dialog.ShowDialog() == true ? result : null;
     }
 }

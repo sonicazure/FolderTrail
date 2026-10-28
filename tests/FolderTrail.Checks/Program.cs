@@ -50,6 +50,12 @@ session.VisitRoot("C:/different");
 Check("another root does not inherit hidden chain", session.Levels.Count == 1 && session.Root == "C:/different");
 
 var area = new ScreenRect(0, 0, 1536, 912);
+foreach (var point in new[] { new ScreenPoint(0, 0), new ScreenPoint(1535, 0), new ScreenPoint(0, 911), new ScreenPoint(1535, 911), new ScreenPoint(768, 456) })
+{
+    var tip = PointerTipPlacement.Place(point, new(300, 54), area, 18);
+    Check($"tip at {point} fits inside screen", area.Contains(tip));
+    Check($"tip at {point} leaves the cursor clear", !tip.Contains(point));
+}
 var parent = new ScreenRect(100, 100, 288, 440);
 var source = new ScreenRect(104, 150, 280, 27);
 var right = PanelPlacement.Place(source, parent, new(288, 440), area, ExpandDirection.Right, false, 8);

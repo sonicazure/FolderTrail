@@ -1,4 +1,4 @@
-param([switch]$Publish)
+﻿param([switch]$Publish)
 $ErrorActionPreference = 'Stop'
 $projectRoot = $PSScriptRoot
 $privateDotnet = Join-Path $projectRoot '.tools\dotnet\dotnet.exe'
@@ -6,6 +6,8 @@ if (-not (Test-Path -LiteralPath $privateDotnet)) { throw '缺少项目私有 .N
 $env:DOTNET_ROOT = Split-Path -Parent $privateDotnet
 $env:DOTNET_CLI_HOME = Join-Path $projectRoot '.tools\cli-home'
 $env:NUGET_PACKAGES = Join-Path $projectRoot '.tools\packages'
+$env:NUGET_HTTP_CACHE_PATH = Join-Path $projectRoot '.tools\nuget-http-cache'
+$env:NUGET_SCRATCH = Join-Path $projectRoot '.tools\nuget-scratch'
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
 $env:DOTNET_GENERATE_ASPNET_CERTIFICATE = 'false'
 $env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE = '1'

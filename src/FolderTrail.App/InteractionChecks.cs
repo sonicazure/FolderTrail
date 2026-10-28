@@ -34,6 +34,11 @@ internal sealed partial class BrowserController
                 Check($"{grid}: active parent branch remains highlighted", _windows.Take(3).Select((window, index) => window.BranchHighlighted(_windows[index + 1].State.Path)).All(value => value));
                 Check($"{grid}: windows remain within work area", _windows.All(window => Native.WorkArea(window.SourceRow.Center).Contains(window.ScreenBounds)));
                 Check($"{grid}: every immediate source row remains clear", _windows.Skip(1).All(window => !window.ScreenBounds.Intersects(window.SourceRow)));
+                var themeWindows = _windows.ToArray();
+                Palette.Theme = "Dark"; await Task.Delay(40);
+                Check($"{grid}: switching theme updates existing panels and scrollbars", _windows.All(window => window.CardColor == Color.FromRgb(36, 35, 33) && window.ScrollbarColor == Color.FromRgb(118, 107, 92)));
+                Palette.Theme = "Light"; await Task.Delay(40);
+                Check($"{grid}: switching theme keeps all window identities", _windows.SequenceEqual(themeWindows) && _windows.All(window => window.CardColor == Color.FromRgb(255, 254, 251) && window.ScrollbarColor == Color.FromRgb(205, 189, 165)));
                 var deepest = _windows[^1];
                 if (grid) Check("grid retains exactly four columns with its scrollbar visible", deepest.FirstRowColumns == 4);
                 string selected = Directory.GetFiles(deepest.State.Path).Order(StringComparer.OrdinalIgnoreCase).First();
@@ -46,18 +51,80 @@ internal sealed partial class BrowserController
                 OpenRoot(Paths.DemoRoot, _rootAnchor, ExpandDirection.Right, false); await Task.Delay(250);
                 Check($"{grid}: restore retains selection and scroll", _windows.Count == 4 && _windows[^1].State.ScrollOffset == offset && _windows[^1].State.SelectedPaths.Contains(selected));
                 var parent = _windows[2]; string path = _windows[3].State.Path;
-                var row = parent.ItemBounds(path)!.Value; var point = new ScreenPoint(row.X + 16 * Native.Scale, row.Center.Y);
-                BeginHold(parent, new FileEntry(path, Path.GetFileName(path), true, null), row, point); ArmHold(_hold!);
-                UpdateHold(new(point.X + 90 * Native.Scale, point.Y)); await _windows[3].Ready; await Task.Delay(30);
+                var row = parent.ItemBounds(path)!.Value; var point = parent.IconCenterFor(path)!.Value;
+                BeginHold(parent, new FileEntry(path, Path.GetFileName(path), true, null), row, point, point); ArmHold(_hold!);
+                UpdateHold(new(point.X + 22 * Native.Scale, point.Y)); await _windows[3].Ready; await Task.Delay(30);
                 Check($"{grid}: armed drag directs an existing level right", _session.Levels[3].Direction == ExpandDirection.Right && _session.Levels[3].ManualDirection);
-                UpdateHold(new(point.X - 90 * Native.Scale, point.Y));
+                UpdateHold(new(point.X - 22 * Native.Scale, point.Y));
                 Check($"{grid}: crossing source icon reverses live direction", _session.Levels[3].Direction == ExpandDirection.Left);
+                UpdateHold(new(point.X, point.Y - 22 * Native.Scale));
+                Check($"{grid}: short drag above icon expands upward", _session.Levels[3].Direction == ExpandDirection.Up);
+                UpdateHold(new(point.X, point.Y + 22 * Native.Scale));
+                Check($"{grid}: short drag below icon expands downward", _session.Levels[3].Direction == ExpandDirection.Down);
                 Check($"{grid}: escape cancels gesture", Escape());
                 foreach (var window in _windows.ToArray()) await window.Ready;
                 await Task.Delay(250);
                 Check($"{grid}: canceled gesture preserves prior chain and state", _windows.Count == before.Count && _windows[^1].State.ScrollOffset == offset && _windows[^1].State.SelectedPaths.Contains(selected));
-                _windows[^1].SetCheckSelection(selected, 0); await Task.Delay(100);
+                string undoFixtureName = "99 手势撤销记录 " + Guid.NewGuid().ToString("N");
+                string undoFixture = Path.Combine(Paths.DemoRoot, undoFixtureName);
+                try
+                {
+                    await _files.ExecuteAsync([new(FileAction.NewFolder, Paths.DemoRoot, Name: undoFixtureName)], 0);
+                    Check($"{grid}: gesture fixture has an undo record", _files.UndoCount == 1 && Directory.Exists(undoFixture));
+                    var oldAnchor = _rootAnchor;
+                    var rootPath = _session.Root;
+                    var nextAnchor = new ScreenRect(oldAnchor.X + 100 * Native.Scale, oldAnchor.Y, oldAnchor.Width, oldAnchor.Height);
+                    string nextRoot = Path.Combine(Paths.DemoRoot, "02 阅读与笔记");
+                    _hold = new() { Path = nextRoot, Anchor = nextAnchor, Down = nextAnchor.Center, Last = nextAnchor.Center, Since = Environment.TickCount64 };
+                    ArmHold(_hold, false);
+                    UpdateHold(new(nextAnchor.Center.X + 22 * Native.Scale, nextAnchor.Center.Y));
+                    await _windows[0].Ready;
+                    Check($"{grid}: tentative desktop root keeps old undo history", FileOperations.Same(_session.Root, nextRoot) && _files.UndoCount == 1);
+                    Check($"{grid}: desktop gesture escape is consumed", Escape());
+                    foreach (var window in _windows.ToArray()) await window.Ready;
+                    Check($"{grid}: canceled desktop gesture restores root anchor and chain", FileOperations.Same(_session.Root, rootPath) && _rootAnchor == oldAnchor && _windows.Count == 4 && _hoverSuppression == nextAnchor);
+                    Check($"{grid}: canceled desktop gesture preserves undo", await _files.UndoAsync(0, _ => false) && !Directory.Exists(undoFixture));
+                    await _files.ExecuteAsync([new(FileAction.NewFolder, Paths.DemoRoot, Name: undoFixtureName)], 0);
+                    TemporarilyHide();
+                    _hold = new() { Path = nextRoot, Anchor = nextAnchor, Down = nextAnchor.Center, Last = nextAnchor.Center, Since = Environment.TickCount64 };
+                    ArmHold(_hold, false); UpdateHold(new(nextAnchor.Center.X + 22 * Native.Scale, nextAnchor.Center.Y));
+                    await _windows[0].Ready; Escape();
+                    foreach (var window in _windows.ToArray()) await window.Ready;
+                    Check($"{grid}: canceled desktop gesture restores hidden state", _session.Visibility == SessionVisibility.TemporarilyHidden && _windows.All(window => !window.IsVisible) && _files.UndoCount == 1);
+                    OpenRoot(rootPath!, oldAnchor, ExpandDirection.Right, false);
+                    _hold = new() { Path = nextRoot, Anchor = nextAnchor, Down = nextAnchor.Center, Last = nextAnchor.Center, Since = Environment.TickCount64 };
+                    ArmHold(_hold, false); UpdateHold(new(nextAnchor.Center.X + 22 * Native.Scale, nextAnchor.Center.Y));
+                    await _windows[0].Ready; FinishHold(nextAnchor.Center);
+                    await _files.DrainAsync();
+                    Check($"{grid}: committed desktop root closes old history", FileOperations.Same(_session.Root, nextRoot) && _files.UndoCount == 0);
+                    // Restore the original four-level scene for the sibling and preview checks.
+                    _rootAnchor = oldAnchor; _session.Restore(before.Select(view => view.State).ToList()); CloseWindowsFrom(0);
+                    foreach (var view in before) { var restored = CreateWindow(_windows.Count); restored.SourceRow = view.SourceRow; _windows.Add(restored); restored.Place(view.Bounds, view.ActualDirection); restored.Reveal(view.State.Direction); }
+                    foreach (var window in _windows.ToArray()) await window.Ready;
+                    RefreshBranchHighlights();
+                }
+                finally { if (Directory.Exists(undoFixture) && FileOperations.IsInside(undoFixture, Paths.DemoRoot)) Directory.Delete(undoFixture); }
+                var watched = _windows[2]; int priorCount = watched.EntryCount;
+                string menuFixture = Path.Combine(watched.State.Path, "99 菜单刷新 " + Guid.NewGuid().ToString("N") + ".txt");
+                MenuOpened();
+                try
+                {
+                    File.WriteAllText(menuFixture, "菜单关闭后才刷新，保留菜单对应的条目。");
+                    await watched.ReloadAsync();
+                    Check($"{grid}: open menu defers item replacement", watched.EntryCount == priorCount);
+                }
+                finally { MenuClosed(); }
+                await watched.ReloadAsync();
+                Check($"{grid}: closing menu resumes filesystem refresh", watched.EntryCount == priorCount + 1);
+                File.Delete(menuFixture); await watched.ReloadAsync();
+                _windows[^1].SetCheckSelection(selected, 0);
+                foreach (var window in _windows.ToArray()) await window.ReloadAsync();
+                await Task.Delay(_preferences.AnimationMilliseconds + 100);
+                Check($"{grid}: all revealed panels finish fully opaque", _windows.All(window => window.Opacity >= .99));
                 ExportPreview(grid ? "cascade-grid.png" : "cascade-list.png");
+                Palette.Theme = "Dark"; await Task.Delay(60);
+                ExportPreview(grid ? "cascade-grid-dark.png" : "cascade-list-dark.png");
+                Palette.Theme = "Light";
                 parent = _windows[2]; string sibling = Path.Combine(parent.State.Path, "02 第二轮材料");
                 OpenChild(parent, sibling, parent.ItemBounds(sibling)!.Value, ExpandDirection.Up, true); await _windows[^1].Ready;
                 Check($"{grid}: sibling replaces only final branch", _windows.Count == 4 && FileOperations.Same(_windows[^1].State.Path, sibling) && ReferenceEquals(parent, _windows[2]));
@@ -115,7 +182,7 @@ internal sealed partial class BrowserController
             _preferences.DirectionGestures = oldGestures; _preferences.Grid = oldGrid; Palette.Theme = oldTheme;
             _checking = false;
             Dismiss(); Directory.CreateDirectory(Path.Combine(Paths.ProjectRoot, "artifacts"));
-            File.WriteAllText(Path.Combine(Paths.ProjectRoot, "artifacts", "interaction-checks.json"), JsonSerializer.Serialize(new { checks, performance, error, note = "Real WPF windows and file watchers; controller-driven gestures, not physical mouse hold validation." }, new JsonSerializerOptions { WriteIndented = true }));
+            File.WriteAllText(Path.Combine(Paths.ProjectRoot, "artifacts", "interaction-checks.json"), JsonSerializer.Serialize(new { root = Paths.DemoRoot, checks, performance, error, note = "Real WPF windows and file watchers; controller-driven gestures, not physical mouse hold validation." }, new JsonSerializerOptions { WriteIndented = true }));
         }
         return error == null;
     }

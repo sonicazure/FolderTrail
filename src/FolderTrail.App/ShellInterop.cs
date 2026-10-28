@@ -30,7 +30,8 @@ internal static class ShellInterop
         try
         {
             Marshal.ThrowExceptionForHR(operation.SetOwnerWindow(owner));
-            uint flags = 0x20000000 | 0x0040 | 0x0200 | 0x4000;
+            // Our scoped journal owns undo. Avoid adding backups and inverse operations to Explorer's global undo history.
+            uint flags = 0x0200 | 0x4000;
             if (requests.Count > 0 && requests[0].Action == FileAction.Recycle) flags |= 0x00080000 | 0x0010;
             if (quiet) flags |= 0x0004 | 0x0400 | 0x00100000;
             Marshal.ThrowExceptionForHR(operation.SetOperationFlags(flags));
