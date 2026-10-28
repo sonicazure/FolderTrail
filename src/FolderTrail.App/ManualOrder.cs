@@ -52,7 +52,10 @@ internal static class ManualOrder
         entries.Sort(new FileEntryComparer(draft, placement.Folder));
         var existing = entries.Select(entry => entry.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
         string[] moving = movedNames.Where(existing.Contains).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        string[] ordered = Insert(entries.Select(entry => entry.Name).ToArray(), moving, placement.BeforeNames, placement.Index);
+        // The visible snapshot is authoritative even when it was sorted by size or modification time.
+        // Fresh arrivals follow it; switching to manual order must not reshuffle untouched items.
+        string[] current = placement.BeforeNames.Where(existing.Contains).Concat(entries.Select(entry => entry.Name)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        string[] ordered = Insert(current, moving, placement.BeforeNames, placement.Index);
         if (draft.ManualFoldersFirst)
         {
             var folders = entries.Where(entry => entry.IsDirectory).Select(entry => entry.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);

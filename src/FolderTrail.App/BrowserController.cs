@@ -197,7 +197,7 @@ internal sealed partial class BrowserController : IDisposable
         }
         if (!ReferenceEquals(_hold, hold)) return;
         Mouse.Capture(null);
-        _hint = new DirectionHint(!_checking); _hint.Update(hold.Last, null); _hint.Show();
+        _hint = new DirectionHint(!_checking); _hint.Update(hold.Parent?.CardBounds ?? hold.Anchor, null); _hint.Show();
         if (_checking) Native.SendToBack(new WindowInteropHelper(_hint).Handle);
         Report("已长按：向图标四周拖动选择方向；Esc 取消"); UpdateHold(hold.Last);
     }
@@ -250,6 +250,7 @@ internal sealed partial class BrowserController : IDisposable
     private bool FinishHold(ScreenPoint point)
     {
         if (_hold is not { } hold) return false;
+        if (hold.Armed) UpdateHold(point);
         _hold = null; CloseHint(); Mouse.Capture(null);
         if (hold.Armed)
         {
@@ -277,18 +278,18 @@ internal sealed partial class BrowserController : IDisposable
         }
         ScreenPoint icon = hold.IconCenter ?? (hold.Parent == null ? hold.Down : new(hold.Anchor.X + 16 * Native.Scale, hold.Anchor.Center.Y));
         var direction = DirectionGesture.Resolve(icon, hold.Down, point, 18 * Native.Scale);
-        if (direction == null) { _hint?.Update(point, null); return; }
+        if (direction == null) { _hint?.Update(hold.Parent?.CardBounds ?? hold.Anchor, null); return; }
         if (direction == hold.Direction)
         {
             int existing = hold.Parent == null ? 0 : _windows.IndexOf(hold.Parent) + 1;
-            _hint?.Update(point, existing >= 0 && existing < _windows.Count ? _windows[existing].ActualDirection : direction); return;
+            _hint?.Update(hold.Parent?.CardBounds ?? hold.Anchor, existing >= 0 && existing < _windows.Count ? _windows[existing].ActualDirection : direction); return;
         }
         hold.Direction = direction;
         if (hold.Parent == null) OpenRoot(hold.Path, hold.Anchor, direction.Value, true);
         else OpenChild(hold.Parent, hold.Path, hold.Anchor, direction.Value, true);
         int index = hold.Parent == null ? 0 : _windows.IndexOf(hold.Parent) + 1;
         var actual = index >= 0 && index < _windows.Count ? _windows[index].ActualDirection : direction.Value;
-        _hint?.Update(point, actual);
+        _hint?.Update(hold.Parent?.CardBounds ?? hold.Anchor, actual);
         Report(actual == direction ? "定向展开：" + DirectionName(actual) : "空间不足，已" + DirectionName(actual) + "展开，保留上一级条目可见");
     }
 
@@ -635,6 +636,21 @@ internal sealed class DirectionHint : Window
         System.Windows.Automation.AutomationProperties.SetName(this, direction == null ? "可选择展开方向" : BrowserController.DirectionName(direction.Value));
         var rect = PointerTipPlacement.Place(point, new(Width * Native.Scale, Height * Native.Scale), Native.WorkArea(point), 12 * Native.Scale);
         Left = rect.X / Native.Scale; Top = rect.Y / Native.Scale;
+    }
+    internal void Update(ScreenRect anchor, ExpandDirection? direction)
+    {
+        double size = Width * Native.Scale, gap = 8 * Native.Scale;
+        var bounds = direction switch
+        {
+            ExpandDirection.Left => new ScreenRect(anchor.X - size - gap, anchor.Center.Y - size / 2, size, size),
+            ExpandDirection.Up => new ScreenRect(anchor.Center.X - size / 2, anchor.Y - size - gap, size, size),
+            ExpandDirection.Down => new ScreenRect(anchor.Center.X - size / 2, anchor.Bottom + gap, size, size),
+            _ => new ScreenRect(anchor.Right + gap, anchor.Center.Y - size / 2, size, size)
+        };
+        Update(anchor.Center, direction);
+        var work = Native.WorkArea(anchor.Center);
+        Left = Math.Clamp(bounds.X, work.X, Math.Max(work.X, work.Right - size)) / Native.Scale;
+        Top = Math.Clamp(bounds.Y, work.Y, Math.Max(work.Y, work.Bottom - size)) / Native.Scale;
     }
     internal UIElement ArrowVisual => _canvas;
 }

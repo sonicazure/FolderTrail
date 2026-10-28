@@ -91,6 +91,8 @@ internal static class Native
 
 internal sealed class InputHooks : IDisposable
 {
+    private bool _movePending;
+    private ScreenPoint _latestMove;
     private readonly Native.HookCallback _mouseCallback, _keyboardCallback;
     private readonly Func<int, ScreenPoint, bool> _mouse;
     private readonly Func<bool> _escape;
@@ -110,6 +112,16 @@ internal sealed class InputHooks : IDisposable
         if (code >= 0)
         {
             var item = Marshal.PtrToStructure<Native.MouseData>(data);
+            if ((int)message == 0x0200)
+            {
+                _latestMove = new(item.Point.X, item.Point.Y);
+                if (!_movePending)
+                {
+                    _movePending = true;
+                    System.Windows.Threading.Dispatcher.CurrentDispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Render, new Action(() => { _movePending = false; _mouse(0x0200, _latestMove); }));
+                }
+                return Native.CallNextHookEx(_mouseHook, code, message, data);
+            }
             if (_mouse((int)message, new(item.Point.X, item.Point.Y))) return 1;
         }
         return Native.CallNextHookEx(_mouseHook, code, message, data);

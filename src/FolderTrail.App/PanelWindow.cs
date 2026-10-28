@@ -84,9 +84,12 @@ internal sealed class PanelWindow : Window
         {
             Margin = new Thickness(ShadowMargin), CornerRadius = new CornerRadius(9),
             BorderThickness = new Thickness(1), BorderBrush = Palette.Border, Background = Palette.Background,
-            Effect = new DropShadowEffect { BlurRadius = 10, ShadowDepth = 2, Opacity = .18, Color = Colors.Black }, RenderTransform = _slide
+            RenderTransform = _slide
         };
-        var dock = new DockPanel(); _card.Child = dock; Content = new AdornerDecorator { Child = _card };
+        var layers = new Grid();
+        layers.Children.Add(new Border { Margin = new Thickness(ShadowMargin), CornerRadius = new CornerRadius(9), Background = Palette.Background, IsHitTestVisible = false, RenderTransform = _slide, CacheMode = new BitmapCache { RenderAtScale = Native.Scale }, Effect = new DropShadowEffect { BlurRadius = 10, ShadowDepth = 2, Opacity = .18, Color = Colors.Black } });
+        layers.Children.Add(_card);
+        var dock = new DockPanel(); _card.Child = dock; Content = new AdornerDecorator { Child = layers };
         var header = new Border { Height = HeaderHeight, Background = Palette.Header, CornerRadius = new CornerRadius(8, 8, 0, 0), BorderBrush = Palette.Border, BorderThickness = new Thickness(0, 0, 0, 1) };
         var headerGrid = new Grid { Margin = new Thickness(16, 12, 12, 10) };
         headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2) });

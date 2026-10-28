@@ -16,10 +16,18 @@ internal sealed partial class BrowserController
         foreach (string name in new[] { "A.txt", "B.txt", "C.txt", "D.txt" }) File.WriteAllText(Path.Combine(fixture, name), name);
         try
         {
-            var hint = new DirectionHint(false); hint.Update(new(100, 100), FolderTrail.Core.ExpandDirection.Right); hint.Show();
+            var hint = new DirectionHint(false); hint.Update(new FolderTrail.Core.ScreenPoint(100, 100), FolderTrail.Core.ExpandDirection.Right); hint.Show();
             try
             {
                 check("direction arrow has no visible text or card and cannot intercept input", hint.Content is System.Windows.Controls.Canvas canvas && canvas.Children.Count == 1 && canvas.Children[0] is System.Windows.Shapes.Path && !hint.IsHitTestVisible && Native.IsPassiveOverlay(new System.Windows.Interop.WindowInteropHelper(hint).Handle));
+                var frame = new FolderTrail.Core.ScreenRect(400, 400, 400, 400);
+                foreach(var direction in Enum.GetValues<FolderTrail.Core.ExpandDirection>())
+                {
+                    hint.Update(frame, direction);
+                    double x = hint.Left * Native.Scale, y = hint.Top * Native.Scale;
+                    bool outside = direction switch { FolderTrail.Core.ExpandDirection.Left => x + hint.Width * Native.Scale <= frame.X, FolderTrail.Core.ExpandDirection.Up => y + hint.Height * Native.Scale <= frame.Y, FolderTrail.Core.ExpandDirection.Down => y >= frame.Bottom, _ => x >= frame.Right };
+                    check("arrow anchors to the panel exterior: " + direction, outside);
+                }
                 hint.UpdateLayout(); await Task.Delay(40);
                 double scale = Native.Scale;
                 var bitmap = new System.Windows.Media.Imaging.RenderTargetBitmap((int)(hint.Width * scale), (int)(hint.Height * scale), 96 * scale, 96 * scale, System.Windows.Media.PixelFormats.Pbgra32);
@@ -29,6 +37,9 @@ internal sealed partial class BrowserController
             finally { hint.Close(); }
             check("manual group insertion removes selected rows before finding a surviving anchor", ManualOrder.Insert(["A", "B", "C", "D"], ["B", "C"], ["A", "B", "C", "D"], 4).SequenceEqual(["A", "D", "B", "C"]));
             check("dropping a selected group onto itself preserves its order", ManualOrder.Insert(["A", "B", "C", "D"], ["B", "C"], ["A", "B", "C", "D"], 2).SequenceEqual(["A", "B", "C", "D"]));
+            var sizeSorted = new Preferences { SortBy = "Size" };
+            ManualOrder.Place(sizeSorted, new(fixture, ["文件夹", "D.txt", "B.txt", "A.txt", "C.txt"], 2), ["C.txt"]);
+            check("switching from metadata sorting to manual insertion preserves untouched visible order", sizeSorted.ManualOrders[ManualOrder.Key(fixture)].SequenceEqual(["文件夹", "D.txt", "C.txt", "B.txt", "A.txt"]));
             foreach (bool grid in new[] { false, true })
             {
                 Dismiss(); _preferences.Grid = grid; _preferences.ManualFoldersFirst = true;
