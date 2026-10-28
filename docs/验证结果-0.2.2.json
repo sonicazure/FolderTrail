@@ -1,6 +1,6 @@
 {
   "Version": "0.2.2",
-  "RecordedAtUtc": "2026-10-28T22:10:18.0360639+00:00",
+  "RecordedAtUtc": "2026-10-28T22:11:43.3198899+00:00",
   "CoreChecks": 75,
   "DistinctCurrentChecks": 303,
   "Reports": [
@@ -86,30 +86,52 @@
   ],
   "CurrentNativeConflictRegression": {
     "IncludedInCurrentTotal": true,
-    "Error": null,
-    "MatchesCurrentApplication": true,
-    "PassedChecks": 10,
     "RecordedChecks": 10,
-    "FailedChecks": 0,
     "Build": {
       "Version": "0.2.2",
       "ApplicationSha256": "9071F8E25B075E2F23988CDF7630CDF709CD4EA03CF4524CFA1F31D0BBEDE99F"
     },
     "LastPhase": "passed",
-    "Status": "passed"
+    "MatchesCurrentApplication": true,
+    "Error": null,
+    "Status": "passed",
+    "PassedChecks": 10,
+    "FailedChecks": 0
+  },
+  "CurrentPhysicalInteraction": {
+    "Build": {
+      "Version": "0.2.2",
+      "ApplicationSha256": "9071F8E25B075E2F23988CDF7630CDF709CD4EA03CF4524CFA1F31D0BBEDE99F"
+    },
+    "Pending": [
+      "Human evaluation of new 400ms arrow feel",
+      "Full desktop drag-in and drag-out regression",
+      "Third-party application drag regression"
+    ],
+    "RecordedAtUtc": "2026-10-28T23:07:49.3044209+01:00",
+    "IncludedInCurrentTotal": false,
+    "Method": "Sky physical mouse/keyboard inputs, observed native panel, settings JSON and owned file content",
+    "Observations": [
+      "Drag owned test file before adjacent row changes visible order",
+      "Manual position persisted to settings.json",
+      "Ctrl+Z removed manual override and restored original visible order",
+      "Physical drag into folder moved the pressed file only",
+      "Moved file contents matched recorded payload; other fixture unchanged",
+      "Ctrl+Z restored source content and removed destination"
+    ]
   },
   "PreviousNativeConflictBaseline": {
     "Version": "0.2.0",
     "PassedChecks": 10
   },
   "Package": {
+    "ExcludesSettingsLogsTestDataAndSdk": true,
+    "ApplicationSha256": "9071F8E25B075E2F23988CDF7630CDF709CD4EA03CF4524CFA1F31D0BBEDE99F",
     "Sha256": "A153F8104DD01FE17960B1DB8890A300DD00D36BF5A791072FF9D4D3761B0599",
     "File": "FolderTrail-0.2.2-portable.zip",
+    "Entries": 475,
     "Bytes": 76228303,
-    "ApplicationSha256": "9071F8E25B075E2F23988CDF7630CDF709CD4EA03CF4524CFA1F31D0BBEDE99F",
-    "MatchesCurrentApplication": true,
-    "ExcludesSettingsLogsTestDataAndSdk": true,
-    "Entries": 475
+    "MatchesCurrentApplication": true
   },
   "Note": "WPF windows and native file operations are separate from physical mouse, full desktop drag and keyboard focus acceptance. Portable window checks repeat the same cases and are not added twice."
 }
