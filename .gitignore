@@ -1,0 +1,9 @@
+.tools/
+app/
+artifacts/
+**/bin/
+**/obj/
+.vs/
+test-data/
+*.user
+启动径览.lnk

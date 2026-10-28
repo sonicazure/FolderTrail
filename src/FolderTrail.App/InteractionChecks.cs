@@ -1,0 +1,144 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using FolderTrail.Core;
+
+namespace FolderTrail;
+
+internal sealed partial class BrowserController
+{
+    internal async Task<bool> RunInteractionChecksAsync()
+    {
+        var checks = new List<object>();
+        var performance = new List<object>();
+        bool oldGestures = _preferences.DirectionGestures, oldGrid = _preferences.Grid;
+        string oldTheme = Palette.Theme; string? error = null;
+        _preferences.DirectionGestures = true;
+        _checking = true;
+        void Check(string name, bool condition) { checks.Add(new { name, passed = condition }); if (!condition) throw new InvalidOperationException(name); }
+        try
+        {
+            foreach (bool grid in new[] { false, true })
+            {
+                _preferences.Grid = grid;
+                Palette.Theme = "Light";
+                await DemonstrateAsync(); await Task.Delay(250);
+                Check($"{grid}: four real WPF levels load", _windows.Count == 4 && _windows.All(window => window.EntryCount > 20));
+                Check($"{grid}: active parent branch remains highlighted", _windows.Take(3).Select((window, index) => window.BranchHighlighted(_windows[index + 1].State.Path)).All(value => value));
+                Check($"{grid}: windows remain within work area", _windows.All(window => Native.WorkArea(window.SourceRow.Center).Contains(window.ScreenBounds)));
+                Check($"{grid}: every immediate source row remains clear", _windows.Skip(1).All(window => !window.ScreenBounds.Intersects(window.SourceRow)));
+                var deepest = _windows[^1];
+                if (grid) Check("grid retains exactly four columns with its scrollbar visible", deepest.FirstRowColumns == 4);
+                string selected = Directory.GetFiles(deepest.State.Path).Order(StringComparer.OrdinalIgnoreCase).First();
+                deepest.SetCheckSelection(selected, grid ? 70 : 5);
+                await Task.Delay(100); deepest.CaptureState();
+                double offset = deepest.State.ScrollOffset;
+                Check($"{grid}: populated viewport actually scrolls", offset > 0);
+                var before = CaptureViews(); TemporarilyHide();
+                Check($"{grid}: opening phase hides all windows", _windows.All(window => !window.IsVisible));
+                OpenRoot(Paths.DemoRoot, _rootAnchor, ExpandDirection.Right, false); await Task.Delay(250);
+                Check($"{grid}: restore retains selection and scroll", _windows.Count == 4 && _windows[^1].State.ScrollOffset == offset && _windows[^1].State.SelectedPaths.Contains(selected));
+                var parent = _windows[2]; string path = _windows[3].State.Path;
+                var row = parent.ItemBounds(path)!.Value; var point = new ScreenPoint(row.X + 16 * Native.Scale, row.Center.Y);
+                BeginHold(parent, new FileEntry(path, Path.GetFileName(path), true, null), row, point); ArmHold(_hold!);
+                UpdateHold(new(point.X + 90 * Native.Scale, point.Y)); await _windows[3].Ready; await Task.Delay(30);
+                Check($"{grid}: armed drag directs an existing level right", _session.Levels[3].Direction == ExpandDirection.Right && _session.Levels[3].ManualDirection);
+                UpdateHold(new(point.X - 90 * Native.Scale, point.Y));
+                Check($"{grid}: crossing source icon reverses live direction", _session.Levels[3].Direction == ExpandDirection.Left);
+                Check($"{grid}: escape cancels gesture", Escape());
+                foreach (var window in _windows.ToArray()) await window.Ready;
+                await Task.Delay(250);
+                Check($"{grid}: canceled gesture preserves prior chain and state", _windows.Count == before.Count && _windows[^1].State.ScrollOffset == offset && _windows[^1].State.SelectedPaths.Contains(selected));
+                _windows[^1].SetCheckSelection(selected, 0); await Task.Delay(100);
+                ExportPreview(grid ? "cascade-grid.png" : "cascade-list.png");
+                parent = _windows[2]; string sibling = Path.Combine(parent.State.Path, "02 第二轮材料");
+                OpenChild(parent, sibling, parent.ItemBounds(sibling)!.Value, ExpandDirection.Up, true); await _windows[^1].Ready;
+                Check($"{grid}: sibling replaces only final branch", _windows.Count == 4 && FileOperations.Same(_windows[^1].State.Path, sibling) && ReferenceEquals(parent, _windows[2]));
+                await _windows[^1].ReloadAsync();
+                Check($"{grid}: refresh preserves explicit direction", _session.Levels[^1].ManualDirection && _session.Levels[^1].Direction == ExpandDirection.Up);
+                await Task.Delay(250);
+                Check($"{grid}: escape closes the entire group", Escape() && _windows.Count == 0);
+                OpenFromLauncher(); await _windows[0].Ready;
+                Check($"{grid}: explicit close starts again at the first level", _windows.Count == 1 && _windows[0].State.SelectedPaths.Length == 0 && _windows[0].State.ScrollOffset == 0);
+                Dismiss();
+            }
+            _preferences.Grid = false;
+            for (int index = 0; index < 12; index++) { OpenFromLauncher(); await _windows[0].Ready; Dismiss(); }
+            await Task.Delay(250);
+            Check("rapid open close leaves no retired WPF panels", Application.Current.Windows.OfType<PanelWindow>().Count() == 0);
+            OpenFromLauncher(); await _windows[0].Ready;
+            string transient = Path.Combine(Paths.DemoRoot, "99 临时失效目录 " + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(transient);
+            await _windows[0].ReloadAsync();
+            // Place this temporary entry at a known visible anchor; the validity check concerns pruning.
+            OpenChild(_windows[0], transient, _windows[0].CardBounds with { Height = 30 * Native.Scale }, ExpandDirection.Right, true); await _windows[^1].Ready;
+            Directory.Delete(transient); CheckMissingDirectories();
+            Check("removed child prunes only invalid descendants", _windows.Count == 1 && Directory.Exists(_windows[0].State.Path));
+            string large = Path.Combine(Paths.DemoRoot, "99 性能自检 " + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(large);
+            try
+            {
+                for (int index = 1; index <= 1000; index++) File.WriteAllText(Path.Combine(large, $"资料 {index:0000}.txt"), "性能测试资料");
+                foreach (bool grid in new[] { false, true })
+                {
+                    Dismiss(); _preferences.Grid = grid; OpenFromLauncher(); await _windows[0].Ready;
+                    var root = _windows[0]; var watch = Stopwatch.StartNew();
+                    OpenChild(root, large, root.ItemBounds(large)!.Value, ExpandDirection.Right, false); var panel = _windows[^1]; await panel.Ready;
+                    performance.Add(new { grid, items = panel.EntryCount, loadMilliseconds = watch.Elapsed.TotalMilliseconds });
+                    Check($"{grid}: 1000 file directory loads without truncation", panel.EntryCount == 1000);
+                    string last = panel.LastEntryPath; panel.SetCheckSelection(last, double.MaxValue); await Task.Delay(100); panel.CaptureState();
+                    var lastBounds = panel.ItemBounds(last);
+                    Check($"{grid}: final file can be reached by continuous scrolling", lastBounds != null && panel.CardBounds.Contains(lastBounds.Value));
+                    if (grid)
+                    {
+                        string first = Directory.GetFiles(large).Order(StringComparer.OrdinalIgnoreCase).First();
+                        panel.SetCheckSelection(first, 0); await Task.Delay(80);
+                        Check("recycled grid returns to four columns at its beginning", panel.FirstRowColumns == 4 && panel.ItemBounds(first) != null);
+                        panel.SetCheckSelection(last, double.MaxValue); await Task.Delay(80);
+                        Check("recycled grid can revisit its last item", panel.ItemBounds(last) != null);
+                        await panel.ReloadAsync(); await Task.Delay(80);
+                        Check("1000 item grid refresh preserves last selection", panel.State.SelectedPaths.Contains(last) && panel.ItemBounds(last) != null);
+                    }
+                }
+            }
+            finally { Dismiss(); if (FileOperations.IsInside(large, Paths.DemoRoot)) Directory.Delete(large, true); }
+            Dismiss();
+        }
+        catch (Exception exception) { error = exception + "\n" + JsonSerializer.Serialize(_windows.Select(window => window.ScrollMetrics)); Paths.Log("Interaction checks: " + error); }
+        finally
+        {
+            _preferences.DirectionGestures = oldGestures; _preferences.Grid = oldGrid; Palette.Theme = oldTheme;
+            _checking = false;
+            Dismiss(); Directory.CreateDirectory(Path.Combine(Paths.ProjectRoot, "artifacts"));
+            File.WriteAllText(Path.Combine(Paths.ProjectRoot, "artifacts", "interaction-checks.json"), JsonSerializer.Serialize(new { checks, performance, error, note = "Real WPF windows and file watchers; controller-driven gestures, not physical mouse hold validation." }, new JsonSerializerOptions { WriteIndented = true }));
+        }
+        return error == null;
+    }
+    private void ExportPreview(string name)
+    {
+        if (_windows.Count == 0) return;
+        double scale = Native.Scale;
+        double minX = _windows.Min(window => window.Left), minY = _windows.Min(window => window.Top);
+        double width = _windows.Max(window => window.Left + window.Width) - minX + 40;
+        double height = _windows.Max(window => window.Top + window.Height) - minY + 70;
+        var visual = new DrawingVisual();
+        using (var drawing = visual.RenderOpen())
+        {
+            drawing.DrawRectangle(Palette.Dark ? Brushes.DimGray : new SolidColorBrush(Color.FromRgb(237, 232, 223)), null, new Rect(0, 0, width, height));
+            foreach (var window in _windows)
+            {
+                var image = new RenderTargetBitmap((int)Math.Ceiling(window.ActualWidth * scale), (int)Math.Ceiling(window.ActualHeight * scale), 96 * scale, 96 * scale, PixelFormats.Pbgra32);
+                image.Render(window); drawing.DrawImage(image, new Rect(window.Left - minX + 20, window.Top - minY + 35, window.ActualWidth, window.ActualHeight));
+            }
+        }
+        var output = new RenderTargetBitmap((int)Math.Ceiling(width * scale), (int)Math.Ceiling(height * scale), 96 * scale, 96 * scale, PixelFormats.Pbgra32); output.Render(visual);
+        var encoder = new PngBitmapEncoder(); encoder.Frames.Add(BitmapFrame.Create(output));
+        string directory = Path.Combine(Paths.ProjectRoot, "artifacts"); Directory.CreateDirectory(directory);
+        using var file = File.Create(Path.Combine(directory, name)); encoder.Save(file);
+    }
+}

@@ -1,0 +1,428 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.Specialized;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Data;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Effects;
+using System.Windows.Threading;
+using FolderTrail.Core;
+using ExpandDirection = FolderTrail.Core.ExpandDirection;
+
+namespace FolderTrail;
+
+internal sealed class PanelWindow : Window
+{
+    internal const double ShadowMargin = 6;
+    private const double HeaderHeight = 102;
+    private readonly BrowserController _controller;
+    private readonly Preferences _preferences;
+    private readonly ListBox _list;
+    private readonly Border _card;
+    private readonly TextBlock _count;
+    private readonly TranslateTransform _slide = new();
+    private readonly DispatcherTimer _refreshTimer = new() { Interval = TimeSpan.FromMilliseconds(180) };
+    private FileSystemWatcher? _watcher;
+    private bool _loading, _closed, _refreshPending, _retiring, _selectionOverride;
+    private string? _activeBranch;
+    private int _animationVersion;
+    private Point? _dragStart;
+    private (string Target, bool Copy)? _desktopDrop;
+    private double _naturalHeight = HeaderHeight + 80;
+    private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal Task Ready => _ready.Task;
+    internal int Level { get; }
+    internal LevelState State { get; }
+    internal int EntryCount { get; private set; }
+    internal ScreenRect SourceRow { get; set; }
+
+    internal PanelWindow(BrowserController controller, Preferences preferences, int level, LevelState state)
+    {
+        _controller = controller; _preferences = preferences; Level = level; State = state;
+        Title = "径览 · " + Path.GetFileName(state.Path);
+        Width = preferences.PanelWidth + 2 * ShadowMargin; Height = HeaderHeight + 80;
+        WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize; AllowsTransparency = true;
+        ShowInTaskbar = Program.UiCheck; ShowActivated = false; Topmost = true;
+        Background = Brushes.Transparent; Foreground = Palette.Foreground;
+        FontFamily = new FontFamily("Segoe UI, Microsoft YaHei UI"); FontSize = 12;
+        UseLayoutRounding = true; SnapsToDevicePixels = true;
+        _card = new Border
+        {
+            Margin = new Thickness(ShadowMargin), CornerRadius = new CornerRadius(9),
+            BorderThickness = new Thickness(1), BorderBrush = Palette.Border, Background = Palette.Background,
+            Effect = new DropShadowEffect { BlurRadius = 10, ShadowDepth = 2, Opacity = .18, Color = Colors.Black }, RenderTransform = _slide
+        };
+        var dock = new DockPanel(); _card.Child = dock; Content = _card;
+        var header = new Border { Height = HeaderHeight, Background = Palette.Header, CornerRadius = new CornerRadius(8, 8, 0, 0), BorderBrush = Palette.Border, BorderThickness = new Thickness(0, 0, 0, 1) };
+        var headerGrid = new Grid { Margin = new Thickness(16, 12, 12, 10) };
+        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2) });
+        headerGrid.ColumnDefinitions.Add(new ColumnDefinition());
+        headerGrid.Children.Add(new Border { Background = Palette.Accent, CornerRadius = new CornerRadius(1) });
+        var details = new StackPanel { Margin = new Thickness(12, 0, 0, 0) }; Grid.SetColumn(details, 1); headerGrid.Children.Add(details);
+        details.Children.Add(new TextBlock { Text = Path.GetFileName(state.Path), FontSize = 14, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = state.Path });
+        details.Children.Add(new TextBlock { Text = state.Path, FontSize = 10.5, LineHeight = 13, Height = 29, Margin = new Thickness(0, 3, 0, 2), TextWrapping = TextWrapping.Wrap, TextTrimming = TextTrimming.CharacterEllipsis, Foreground = Palette.Muted, ToolTip = state.Path });
+        _count = new TextBlock { Foreground = Palette.Muted, FontSize = 10.5, Text = "正在读取…" }; details.Children.Add(_count);
+        header.Child = headerGrid; DockPanel.SetDock(header, Dock.Top); dock.Children.Add(header);
+        _list = new ListBox { BorderThickness = new Thickness(0), Background = Brushes.Transparent, Foreground = Palette.Foreground, SelectionMode = SelectionMode.Extended, Padding = new Thickness(5, 6, 5, 6), HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        _list.Resources.Add(typeof(ScrollBar), PanelStyles.Scrollbar());
+        ScrollViewer.SetHorizontalScrollBarVisibility(_list, ScrollBarVisibility.Disabled);
+        ScrollViewer.SetVerticalScrollBarVisibility(_list, ScrollBarVisibility.Auto);
+        ScrollViewer.SetCanContentScroll(_list, true);
+        VirtualizingPanel.SetIsVirtualizing(_list, true); VirtualizingPanel.SetVirtualizationMode(_list, VirtualizationMode.Recycling);
+        _list.ItemTemplate = MakeTemplate(preferences.Grid); _list.ItemContainerStyle = MakeContainerStyle();
+        if (preferences.Grid)
+        {
+            var tiles = new FrameworkElementFactory(typeof(VirtualizingTilePanel));
+            _list.ItemsPanel = new ItemsPanelTemplate(tiles);
+        }
+        _list.ItemContainerGenerator.StatusChanged += (_, _) => UpdateBranchHighlight();
+        _list.SelectionChanged += (_, _) => CaptureState(); PreviewKeyDown += OnKeyDown;
+        _list.AllowDrop = true;
+        _list.DragOver += OnDragOver; _list.Drop += OnDrop;
+        _list.PreviewMouseMove += OnDragMove;
+        _list.QueryContinueDrag += OnQueryContinueDrag;
+        _list.ContextMenu = BackgroundMenu();
+        _list.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, _) => { CaptureState(); UpdateBranchHighlight(); }));
+        dock.Children.Add(_list);
+        Loaded += async (_, _) => { try { await ReloadAsync(); StartWatcher(); } finally { _ready.TrySetResult(); } };
+        Closed += (_, _) => { _closed = true; _watcher?.Dispose(); _refreshTimer.Stop(); _ready.TrySetResult(); };
+        _refreshTimer.Tick += async (_, _) => { _refreshTimer.Stop(); await ReloadAsync(); _controller.CheckMissingDirectories(); };
+    }
+
+    private Style MakeContainerStyle()
+    {
+        var style = PanelStyles.Row(_preferences.Grid, _preferences.PanelWidth, _preferences.GridColumns);
+        style.Setters.Add(new EventSetter(MouseEnterEvent, new MouseEventHandler(OnItemEnter)));
+        style.Setters.Add(new EventSetter(MouseLeaveEvent, new MouseEventHandler(OnItemLeave)));
+        style.Setters.Add(new EventSetter(PreviewMouseLeftButtonDownEvent, new MouseButtonEventHandler(OnItemDown)));
+        style.Setters.Add(new EventSetter(PreviewMouseRightButtonDownEvent, new MouseButtonEventHandler(OnItemRightDown)));
+        style.Setters.Add(new EventSetter(Control.MouseDoubleClickEvent, new MouseButtonEventHandler(OnItemDoubleClick)));
+        style.Setters.Add(new EventSetter(FrameworkElement.LoadedEvent, new RoutedEventHandler((sender, _) =>
+        {
+            if (sender is ListBoxItem item) BranchVisual.SetIsActive(item, item.DataContext is FileEntry entry && string.Equals(entry.FullPath, _activeBranch, StringComparison.OrdinalIgnoreCase));
+        })));
+        return style;
+    }
+    private DataTemplate MakeTemplate(bool grid)
+    {
+        var template = new DataTemplate(typeof(FileEntry));
+        var layout = new FrameworkElementFactory(grid ? typeof(StackPanel) : typeof(DockPanel));
+        layout.SetBinding(ToolTipProperty, new Binding(nameof(FileEntry.Name))); layout.SetValue(ToolTipService.InitialShowDelayProperty, 500);
+        var icon = new FrameworkElementFactory(typeof(Image)); icon.SetBinding(Image.SourceProperty, new Binding(nameof(FileEntry.Icon)));
+        icon.SetValue(FrameworkElement.WidthProperty, grid ? 30d : 16d); icon.SetValue(FrameworkElement.HeightProperty, grid ? 30d : 16d);
+        icon.SetValue(FrameworkElement.MarginProperty, grid ? new Thickness(0, 3, 0, 6) : new Thickness(0, 0, 8, 0));
+        if (!grid) icon.SetValue(DockPanel.DockProperty, Dock.Left); layout.AppendChild(icon);
+        var name = new FrameworkElementFactory(typeof(TextBlock)); name.SetBinding(TextBlock.TextProperty, new Binding(nameof(FileEntry.Name)));
+        name.SetValue(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis); name.SetValue(TextBlock.VerticalAlignmentProperty, VerticalAlignment.Center);
+        if (grid) { name.SetValue(TextBlock.TextAlignmentProperty, TextAlignment.Center); name.SetValue(TextBlock.FontSizeProperty, 10.5); }
+        layout.AppendChild(name); template.VisualTree = layout; return template;
+    }
+    internal void SetActiveBranch(string? path) { _activeBranch = path; UpdateBranchHighlight(); }
+    private void UpdateBranchHighlight()
+    {
+        foreach (var item in VisualDescendants(_list).OfType<ListBoxItem>())
+            BranchVisual.SetIsActive(item, item.DataContext is FileEntry entry && string.Equals(entry.FullPath, _activeBranch, StringComparison.OrdinalIgnoreCase));
+    }
+    private void OnItemEnter(object sender, MouseEventArgs args)
+    {
+        if (!_retiring && sender is ListBoxItem { DataContext: FileEntry { IsDirectory: true } entry } item) _controller.Candidate(this, entry, Bounds(item));
+    }
+    private void OnItemLeave(object sender, MouseEventArgs args) => _controller.CancelCandidate(this);
+    private void OnItemDown(object sender, MouseButtonEventArgs args)
+    {
+        _dragStart = args.GetPosition(_list);
+        if (sender is ListBoxItem { DataContext: FileEntry { IsDirectory: true } entry } item) _controller.BeginHold(this, entry, Bounds(item), Native.Cursor());
+    }
+    private void OnItemDoubleClick(object sender, MouseButtonEventArgs args)
+    {
+        if (args.ChangedButton != MouseButton.Left || sender is not ListBoxItem { DataContext: FileEntry entry } item) return;
+        if (entry.IsDirectory) _controller.OpenChild(this, entry.FullPath, Bounds(item), ExpandDirection.Right, false); else _controller.OpenFile(entry.FullPath);
+        args.Handled = true;
+    }
+    private void OnItemRightDown(object sender, MouseButtonEventArgs args)
+    {
+        if (sender is not ListBoxItem { DataContext: FileEntry entry } item) return;
+        if (!item.IsSelected) { _list.SelectedItems.Clear(); item.IsSelected = true; }
+        var menu = new ContextMenu();
+        void Add(string title, Action action) { var command = new MenuItem { Header = title }; command.Click += (_, _) => action(); menu.Items.Add(command); }
+        Add("打开", () => { if (entry.IsDirectory) _controller.OpenChild(this, entry.FullPath, Bounds(item), ExpandDirection.Right, false); else _controller.OpenFile(entry.FullPath); });
+        if (entry.IsDirectory)
+        {
+            var direction = new MenuItem { Header = "选择展开方向" }; menu.Items.Add(direction);
+            foreach (var value in Enum.GetValues<ExpandDirection>())
+            {
+                var choice = new MenuItem { Header = BrowserController.DirectionName(value) };
+                choice.Click += (_, _) => _controller.OpenChild(this, entry.FullPath, Bounds(item), value, true); direction.Items.Add(choice);
+            }
+        }
+        menu.Items.Add(new Separator());
+        Add("复制    Ctrl+C", () => Copy(false)); Add("剪切    Ctrl+X", () => Copy(true));
+        Add("粘贴    Ctrl+V", () => _ = PasteAsync(entry.IsDirectory ? entry.FullPath : State.Path));
+        Add("重命名    F2", () => _ = RenameAsync(entry));
+        Add("移到回收站    Delete", () => _ = DeleteAsync());
+        Add("撤销    Ctrl+Z", () => _ = _controller.UndoAsync(this));
+        menu.Items.Add(new Separator());
+        Add("复制路径", () => Clipboard.SetText(entry.FullPath));
+        Add("在资源管理器中显示", () => Process.Start(new ProcessStartInfo("explorer.exe", "/select,\"" + entry.FullPath + "\"") { UseShellExecute = true }));
+        Add("更多系统操作…", () => _controller.SystemMenu(this, SelectedPaths(), verb =>
+        {
+            Action? action = verb switch
+            {
+                "copy" => () => Copy(false), "cut" => () => Copy(true), "delete" => () => _ = DeleteAsync(),
+                "paste" => () => _ = PasteAsync(entry.IsDirectory ? entry.FullPath : State.Path),
+                "rename" => () => _ = RenameAsync(entry),
+                "open" => () => { if (entry.IsDirectory) _controller.OpenChild(this, entry.FullPath, Bounds(item), ExpandDirection.Right, false); else _controller.OpenFile(entry.FullPath); },
+                _ => null
+            };
+            if (action == null) return false;
+            Dispatcher.BeginInvoke(action); return true;
+        }));
+        TrackMenu(menu); item.ContextMenu = menu;
+    }
+    private ContextMenu BackgroundMenu()
+    {
+        var menu = new ContextMenu();
+        void Add(string label, Action action) { var item = new MenuItem { Header = label }; item.Click += (_, _) => action(); menu.Items.Add(item); }
+        Add("新建文件夹", () => _ = NewFolderAsync()); Add("粘贴    Ctrl+V", () => _ = PasteAsync(State.Path));
+        Add("撤销    Ctrl+Z", () => _ = _controller.UndoAsync(this));
+        menu.Items.Add(new Separator());
+        var sort = new MenuItem { Header = "排序方式" }; menu.Items.Add(sort);
+        foreach (var (key, label) in new[] { ("Name", "文件名"), ("Modified", "修改时间"), ("Type", "文件类型"), ("Size", "文件大小") })
+        {
+            var choice = new MenuItem { Header = label, IsCheckable = true, IsChecked = _preferences.SortBy == key };
+            choice.Click += (_, _) => { _preferences.SortBy = key; _preferences.Save(); _controller.RefreshViews(); }; sort.Items.Add(choice);
+        }
+        var reverse = new MenuItem { Header = "降序", IsCheckable = true, IsChecked = _preferences.SortDescending };
+        reverse.Click += (_, _) => { _preferences.SortDescending = reverse.IsChecked; _preferences.Save(); _controller.RefreshViews(); }; sort.Items.Add(reverse);
+        TrackMenu(menu); return menu;
+    }
+    private void TrackMenu(ContextMenu menu) { menu.Opened += (_, _) => _controller.MenuOpened(); menu.Closed += (_, _) => _controller.MenuClosed(); }
+    private async void OnKeyDown(object sender, KeyEventArgs args)
+    {
+        bool control = Keyboard.Modifiers.HasFlag(ModifierKeys.Control);
+        if (control)
+        {
+            switch (args.Key)
+            {
+                case Key.A: _list.SelectAll(); args.Handled = true; return;
+                case Key.C: Copy(false); args.Handled = true; return;
+                case Key.X: Copy(true); args.Handled = true; return;
+                case Key.V: args.Handled = true; await PasteAsync(State.Path); return;
+                case Key.Z: args.Handled = true; await _controller.UndoAsync(this); return;
+                case Key.N when Keyboard.Modifiers.HasFlag(ModifierKeys.Shift): args.Handled = true; await NewFolderAsync(); return;
+            }
+        }
+        if (args.Key == Key.Delete) { args.Handled = true; await DeleteAsync(); return; }
+        if (args.Key == Key.F2 && _list.SelectedItems.Count == 1 && _list.SelectedItem is FileEntry rename) { args.Handled = true; await RenameAsync(rename); return; }
+        if (args.Key == Key.Enter && _list.SelectedItem is FileEntry entry)
+        {
+            if (entry.IsDirectory) { _list.ScrollIntoView(entry); _list.UpdateLayout(); if (_list.ItemContainerGenerator.ContainerFromItem(entry) is ListBoxItem item) _controller.OpenChild(this, entry.FullPath, Bounds(item), ExpandDirection.Right, false); }
+            else _controller.OpenFile(entry.FullPath);
+            args.Handled = true;
+        }
+    }
+    private string[] SelectedPaths() => _list.SelectedItems.OfType<FileEntry>().Select(entry => entry.FullPath).ToArray();
+    private void Copy(bool cut)
+    {
+        var paths = SelectedPaths(); if (paths.Length == 0) return;
+        var files = new StringCollection(); files.AddRange(paths);
+        var data = new DataObject(); data.SetFileDropList(files);
+        data.SetData("Preferred DropEffect", new MemoryStream(BitConverter.GetBytes(cut ? 2 : 1)));
+        try { Clipboard.SetDataObject(data, true); }
+        catch (System.Runtime.InteropServices.COMException error) { Paths.Log("Clipboard: " + error.Message); }
+    }
+    private async Task PasteAsync(string target)
+    {
+        try
+        {
+            if (!Clipboard.ContainsFileDropList()) return;
+            bool copy = false;
+            if (Clipboard.GetData("Preferred DropEffect") is MemoryStream effect) { byte[] value = effect.ToArray(); copy = value.Length >= 4 && (BitConverter.ToInt32(value) & 1) != 0; }
+            var paths = Clipboard.GetFileDropList().Cast<string>().Where(FileOperations.Exists).ToArray();
+            await _controller.OperateAsync(paths.Select(path => new ShellRequest(copy ? FileAction.Copy : FileAction.Move, path, target)).ToArray(), this);
+        }
+        catch (System.Runtime.InteropServices.COMException error) { Paths.Log("Paste: " + error.Message); }
+    }
+    private Task DeleteAsync() => _controller.OperateAsync(SelectedPaths().Select(path => new ShellRequest(FileAction.Recycle, path)).ToArray(), this);
+    private Task RenameAsync(FileEntry entry)
+    {
+        string? name = _controller.AskName(this, "重命名", entry.Name);
+        return name == null || _closed || name == entry.Name ? Task.CompletedTask : _controller.OperateAsync([new(FileAction.Rename, entry.FullPath, Name: name)], this);
+    }
+    private Task NewFolderAsync()
+    {
+        string? name = _controller.AskName(this, "新建文件夹", "新建文件夹");
+        return name == null || _closed ? Task.CompletedTask : _controller.OperateAsync([new(FileAction.NewFolder, State.Path, Name: name)], this);
+    }
+    private void OnDragOver(object sender, DragEventArgs args)
+    {
+        var preferred = args.KeyStates.HasFlag(DragDropKeyStates.ControlKey) ? DragDropEffects.Copy : DragDropEffects.Move;
+        args.Effects = args.Data.GetDataPresent(DataFormats.FileDrop) && args.AllowedEffects.HasFlag(preferred) ? preferred : DragDropEffects.None;
+        args.Handled = true;
+    }
+    private async void OnDragMove(object sender, MouseEventArgs args)
+    {
+        if (args.LeftButton != MouseButtonState.Pressed) { _dragStart = null; return; }
+        if (_controller.GestureArmed || _controller.Busy || _dragStart is not Point start) return;
+        Point current = args.GetPosition(_list);
+        if (Math.Abs(current.X - start.X) < SystemParameters.MinimumHorizontalDragDistance && Math.Abs(current.Y - start.Y) < SystemParameters.MinimumVerticalDragDistance) return;
+        _dragStart = null; _controller.CancelNormalHold();
+        string[] paths = SelectedPaths(); if (paths.Length == 0) return;
+        var files = new StringCollection(); files.AddRange(paths); var data = new DataObject(); data.SetFileDropList(files);
+        data.SetData("Preferred DropEffect", new MemoryStream(BitConverter.GetBytes(2)));
+        _desktopDrop = null; _controller.BeginDrag();
+        try { DragDrop.DoDragDrop(_list, data, DragDropEffects.Copy | DragDropEffects.Move); }
+        catch (Exception error) { Paths.Log("Drag out: " + error); }
+        finally { _controller.EndDrag(); }
+        if (_desktopDrop is { } drop) await _controller.OperateAsync(paths.Select(path => new ShellRequest(drop.Copy ? FileAction.Copy : FileAction.Move, path, drop.Target)).ToArray(), this);
+    }
+    private void OnQueryContinueDrag(object sender, QueryContinueDragEventArgs args)
+    {
+        if (args.EscapePressed || args.KeyStates.HasFlag(DragDropKeyStates.LeftMouseButton)) return;
+        var point = Native.Cursor();
+        if (!Native.IsDesktop(point)) return;
+        string? target = DesktopResolver.DropTarget(point);
+        if (target == null) return;
+        args.Action = DragAction.Cancel; args.Handled = true;
+        if (AccessPolicy.Allows(target)) _desktopDrop = (target, args.KeyStates.HasFlag(DragDropKeyStates.ControlKey));
+        else _controller.DragBlocked();
+    }
+    private async void OnDrop(object sender, DragEventArgs args)
+    {
+        if (args.Data.GetData(DataFormats.FileDrop) is not string[] paths) return;
+        args.Handled = true; _controller.CancelNormalHold();
+        string target = State.Path;
+        if (args.OriginalSource is DependencyObject source && ItemsControl.ContainerFromElement(_list, source) is ListBoxItem { DataContext: FileEntry { IsDirectory: true } folder }) target = folder.FullPath;
+        bool copy = args.KeyStates.HasFlag(DragDropKeyStates.ControlKey);
+        await _controller.OperateAsync(paths.Select(path => new ShellRequest(copy ? FileAction.Copy : FileAction.Move, path, target)).ToArray(), this);
+    }
+    internal async Task ReloadAsync()
+    {
+        if (_closed || _retiring) return;
+        if (_controller.Busy) { _refreshPending = true; return; }
+        if (_loading) { _refreshPending = true; return; }
+        if (!_selectionOverride) CaptureState();
+        _selectionOverride = false; _loading = true; string[] selected = State.SelectedPaths; double offset = State.ScrollOffset;
+        try
+        {
+            var entries = await Task.Run(() => Directory.EnumerateFileSystemEntries(State.Path, "*", new EnumerationOptions { IgnoreInaccessible = true, AttributesToSkip = FileAttributes.Hidden | FileAttributes.System, RecurseSubdirectories = false })
+                .Select(path =>
+                {
+                    bool directory = Directory.Exists(path);
+                    FileSystemInfo info = directory ? new DirectoryInfo(path) : new FileInfo(path);
+                    return new FileEntry(path, Path.GetFileName(path), directory, ShellIcons.For(path, directory), info.LastWriteTimeUtc, info is FileInfo file ? file.Length : 0);
+                }).OrderBy(entry => entry, new FileEntryComparer(_preferences)).ToList());
+            if (_closed || _retiring) return;
+            _list.ItemsSource = entries; EntryCount = entries.Count;
+            foreach (var entry in entries.Where(entry => selected.Contains(entry.FullPath, StringComparer.OrdinalIgnoreCase))) _list.SelectedItems.Add(entry);
+            double body = _preferences.Grid ? Math.Max(1, Math.Ceiling(entries.Count / (double)_preferences.GridColumns)) * 70 : Math.Max(1, entries.Count) * 34;
+            _naturalHeight = Math.Min(_preferences.PanelMaxHeight, HeaderHeight + body + 14) + 2 * ShadowMargin;
+            Height = _naturalHeight;
+            _count.Text = entries.Count == 0 ? "空文件夹" : $"{entries.Count} 个项目";
+            await Dispatcher.InvokeAsync(() => { _list.UpdateLayout(); FindScroll()?.ScrollToVerticalOffset(offset); UpdateBranchHighlight(); }, DispatcherPriority.Loaded);
+            await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ContextIdle);
+            if (!_closed && !_retiring) _controller.PanelResized(this);
+        }
+        catch (Exception error) { if (!_closed) _count.Text = "暂时无法读取此目录"; Paths.Log("Read folder: " + error.Message); }
+        finally { _loading = false; if (!_selectionOverride) CaptureState(); if (_refreshPending) { _refreshPending = false; QueueRefresh(); } }
+    }
+    internal void ApplyChanges(IEnumerable<ShellChange> changes, bool selectArrivals = true)
+    {
+        var arriving = new List<string>();
+        foreach (var change in changes)
+        {
+            if (change.Actual == null || change.Action == FileAction.Recycle) continue;
+            if (FileOperations.Same(Path.GetDirectoryName(change.Actual), State.Path)) arriving.Add(change.Actual);
+            if (change.Action != FileAction.Copy && change.Action != FileAction.NewFolder) State.SelectedPaths = State.SelectedPaths.Select(path => FileOperations.Same(path, change.Original) ? change.Actual : path).ToArray();
+        }
+        if (selectArrivals && arriving.Count > 0) State.SelectedPaths = arriving.ToArray();
+        _selectionOverride = true;
+    }
+    private void StartWatcher()
+    {
+        if (_closed || _retiring) return;
+        try
+        {
+            _watcher = new FileSystemWatcher(State.Path) { NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite, IncludeSubdirectories = false };
+            FileSystemEventHandler changed = (_, _) => QueueRefresh(); _watcher.Created += changed; _watcher.Deleted += changed; _watcher.Changed += changed;
+            _watcher.Renamed += (_, args) =>
+            {
+                if (!_closed) Dispatcher.BeginInvoke(() => { if (!_closed) ApplyChanges([new(FileAction.Rename, args.OldFullPath, args.FullPath, null, 0)], false); QueueRefresh(); });
+            };
+            _watcher.Error += (_, _) => QueueRefresh(); _watcher.EnableRaisingEvents = true;
+        }
+        catch (Exception error) { Paths.Log("Watcher: " + error.Message); }
+    }
+    private void QueueRefresh() { if (!_closed && !_retiring) Dispatcher.BeginInvoke(() => { if (_closed || _retiring) return; _refreshTimer.Stop(); _refreshTimer.Start(); }); }
+    internal void CaptureState()
+    {
+        if (_loading || _closed || _retiring || _list.ItemsSource == null) return;
+        State.SelectedPaths = _list.SelectedItems.OfType<FileEntry>().Select(entry => entry.FullPath).ToArray(); State.ScrollOffset = FindScroll()?.VerticalOffset ?? 0;
+    }
+    private ScrollViewer? FindScroll() => VisualDescendants(_list).OfType<ScrollViewer>().FirstOrDefault();
+    internal object ScrollMetrics => new { path = State.Path, savedOffset = State.ScrollOffset, selected = State.SelectedPaths, FindScroll()?.ExtentHeight, FindScroll()?.ViewportHeight, FindScroll()?.ScrollableHeight, FindScroll()?.VerticalOffset, FindScroll()?.CanContentScroll };
+    internal int FirstRowColumns
+    {
+        get
+        {
+            var bounds = _list.Items.OfType<FileEntry>().Take(4).Select(entry => ItemBounds(entry.FullPath)).Where(rect => rect != null).Select(rect => rect!.Value).ToArray();
+            return bounds.Length == 0 ? 0 : bounds.Count(rect => Math.Abs(rect.Y - bounds[0].Y) < 2);
+        }
+    }
+    internal string LastEntryPath => _list.Items.OfType<FileEntry>().Last().FullPath;
+    private static IEnumerable<DependencyObject> VisualDescendants(DependencyObject parent)
+    {
+        for (int index = 0; index < VisualTreeHelper.GetChildrenCount(parent); index++) { var child = VisualTreeHelper.GetChild(parent, index); yield return child; foreach (var descendant in VisualDescendants(child)) yield return descendant; }
+    }
+    internal static ScreenRect Bounds(FrameworkElement element)
+    {
+        var start = element.PointToScreen(new Point()); var end = element.PointToScreen(new Point(element.ActualWidth, element.ActualHeight)); return new(start.X, start.Y, end.X - start.X, end.Y - start.Y);
+    }
+    internal ScreenRect ScreenBounds => new(Left * Native.Scale, Top * Native.Scale, Width * Native.Scale, Height * Native.Scale);
+    internal ScreenRect CardBounds => Bounds(_card);
+    internal ScreenRect? ItemBounds(string path)
+    {
+        var entry = _list.Items.OfType<FileEntry>().FirstOrDefault(entry => string.Equals(entry.FullPath, path, StringComparison.OrdinalIgnoreCase)); return entry != null && _list.ItemContainerGenerator.ContainerFromItem(entry) is ListBoxItem item && PresentationSource.FromVisual(item) != null ? Bounds(item) : null;
+    }
+    internal bool BranchHighlighted(string path) => _list.ItemContainerGenerator.ContainerFromItem(_list.Items.OfType<FileEntry>().FirstOrDefault(entry => FileOperations.Same(entry.FullPath, path))!) is ListBoxItem item && BranchVisual.GetIsActive(item);
+    internal void SetCheckSelection(string path, double offset)
+    {
+        _list.SelectedItems.Clear();
+        var entry = _list.Items.OfType<FileEntry>().FirstOrDefault(item => FileOperations.Same(item.FullPath, path));
+        if (entry != null) _list.SelectedItem = entry;
+        FindScroll()?.ScrollToVerticalOffset(offset); _list.UpdateLayout(); CaptureState();
+    }
+    internal ScreenSize LayoutSize => new((_preferences.PanelWidth + 2 * ShadowMargin) * Native.Scale, _naturalHeight * Native.Scale);
+    internal void Place(ScreenRect rect) { Width = rect.Width / Native.Scale; Height = rect.Height / Native.Scale; Left = rect.X / Native.Scale; Top = rect.Y / Native.Scale; }
+    internal void Reveal(ExpandDirection direction)
+    {
+        int version = ++_animationVersion; BeginAnimation(OpacityProperty, null); Opacity = 0; Show(); _ = RevealWhenReady(version, direction);
+    }
+    private async Task RevealWhenReady(int version, ExpandDirection direction)
+    {
+        await Ready; if (_closed || _retiring || version != _animationVersion) return;
+        if (!_preferences.Animations || !SystemParameters.ClientAreaAnimation) { Opacity = 1; return; }
+        double x = direction == ExpandDirection.Right ? -8 : direction == ExpandDirection.Left ? 8 : 0;
+        double y = direction == ExpandDirection.Down ? -8 : direction == ExpandDirection.Up ? 8 : 0;
+        var duration = TimeSpan.FromMilliseconds(_preferences.AnimationMilliseconds); var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, duration));
+        _slide.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(x, 0, duration) { EasingFunction = ease });
+        _slide.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(y, 0, duration) { EasingFunction = ease });
+    }
+    internal void HideForFile() { ++_animationVersion; Hide(); }
+    internal void Retire(bool immediate = false)
+    {
+        if (_closed || _retiring) return;
+        _retiring = true; ++_animationVersion; IsHitTestVisible = false; _watcher?.Dispose(); _refreshTimer.Stop();
+        if (immediate || !IsVisible || !_preferences.Animations) { Close(); return; }
+        var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(90)); fade.Completed += (_, _) => { if (!_closed) Close(); }; BeginAnimation(OpacityProperty, fade);
+    }
+}
