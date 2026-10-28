@@ -45,6 +45,8 @@ internal sealed class PanelWindow : Window
     private string? _activeBranch;
     private int _animationVersion;
     private Point? _dragStart;
+    private string[]? _dragPaths;
+    private bool _pressedWasSelected;
     private (string Target, bool Copy)? _desktopDrop;
     private double _naturalHeight = HeaderHeight + 80;
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -101,7 +103,7 @@ internal sealed class PanelWindow : Window
             _list.ItemsPanel = new ItemsPanelTemplate(tiles);
         }
         _list.ItemContainerGenerator.StatusChanged += (_, _) => UpdateBranchHighlight();
-        _list.SelectionChanged += (_, _) => CaptureState(); PreviewKeyDown += OnKeyDown;
+        _list.SelectionChanged += (_, _) => { CaptureState(); UpdateCount(); }; PreviewKeyDown += OnKeyDown;
         _list.AllowDrop = true;
         _list.DragOver += OnDragOver; _list.Drop += OnDrop;
         _list.PreviewMouseMove += OnDragMove;
@@ -129,6 +131,7 @@ internal sealed class PanelWindow : Window
         style.Setters.Add(new EventSetter(MouseEnterEvent, new MouseEventHandler(OnItemEnter)));
         style.Setters.Add(new EventSetter(MouseLeaveEvent, new MouseEventHandler(OnItemLeave)));
         style.Setters.Add(new EventSetter(PreviewMouseLeftButtonDownEvent, new MouseButtonEventHandler(OnItemDown)));
+        style.Setters.Add(new EventSetter(MouseLeftButtonDownEvent, new MouseButtonEventHandler(OnItemPressed)) { HandledEventsToo = true });
         style.Setters.Add(new EventSetter(PreviewMouseRightButtonDownEvent, new MouseButtonEventHandler(OnItemRightDown)));
         style.Setters.Add(new EventSetter(Control.MouseDoubleClickEvent, new MouseButtonEventHandler(OnItemDoubleClick)));
         style.Setters.Add(new EventSetter(FrameworkElement.LoadedEvent, new RoutedEventHandler((sender, _) =>
@@ -166,13 +169,24 @@ internal sealed class PanelWindow : Window
     private void OnItemLeave(object sender, MouseEventArgs args) => _controller.CancelCandidate(this);
     private void OnItemDown(object sender, MouseButtonEventArgs args)
     {
-        if (_controller.Checking || _controller.Busy) return;
+        if (_controller.Checking || _controller.Busy || sender is not ListBoxItem { DataContext: FileEntry pressed } pressedItem) return;
         _dragStart = args.GetPosition(_list);
+        _pressedWasSelected = pressedItem.IsSelected;
+        _dragPaths = _pressedWasSelected ? SelectedPaths() : [pressed.FullPath];
+        if (Program.UiCheck) Paths.Log("Drag press: " + pressed.Name + "; list=" + _dragStart + "; screen=" + Native.Cursor());
         if (Keyboard.Modifiers == ModifierKeys.None && sender is ListBoxItem { DataContext: FileEntry { IsDirectory: true } entry } item)
         {
             var icon = VisualDescendants(item).OfType<Image>().FirstOrDefault();
             _controller.BeginHold(this, entry, Bounds(item), Native.Cursor(), icon == null ? Bounds(item).Center : Bounds(icon).Center);
         }
+    }
+    private void OnItemPressed(object sender, MouseButtonEventArgs args)
+    {
+        // Capture the native Ctrl/Shift selection after ListBoxItem processes the press.
+        // Later MouseEnter selection changes must never replace the pressed drag source.
+        if (_dragStart == null || _pressedWasSelected || sender is not ListBoxItem { DataContext: FileEntry entry }) return;
+        string[] selected = SelectedPaths();
+        if (selected.Contains(entry.FullPath, StringComparer.OrdinalIgnoreCase)) _dragPaths = selected;
     }
     private void OnItemDoubleClick(object sender, MouseButtonEventArgs args)
     {
@@ -317,13 +331,21 @@ internal sealed class PanelWindow : Window
     }
     private async void OnDragMove(object sender, MouseEventArgs args)
     {
-        if (args.LeftButton != MouseButtonState.Pressed) { _dragStart = null; RefreshHoverAtCursor(); return; }
+        if (args.LeftButton != MouseButtonState.Pressed) { _dragStart = null; _dragPaths = null; RefreshHoverAtCursor(); return; }
         if (_controller.GestureArmed) { args.Handled = true; return; }
         if (_controller.Busy || _controller.Checking || _dragStart is not Point start) return;
         Point current = args.GetPosition(_list);
         if (Math.Abs(current.X - start.X) < SystemParameters.MinimumHorizontalDragDistance && Math.Abs(current.Y - start.Y) < SystemParameters.MinimumVerticalDragDistance) return;
         _dragStart = null; _controller.CancelNormalHold();
-        string[] paths = SelectedPaths(); if (paths.Length == 0) return;
+        string[] paths = _dragPaths ?? SelectedPaths(); _dragPaths = null;
+        if (paths.Length == 0) return;
+        if (Program.UiCheck) Paths.Log("Drag payload: " + string.Join(" | ", paths));
+        // A fast pointer can cross another row before the first move message is handled.
+        // Restore the original selection so the highlight agrees with the immutable payload.
+        var selection = new HashSet<string>(paths, StringComparer.OrdinalIgnoreCase);
+        _list.SelectedItems.Clear();
+        foreach (var entry in _list.Items.OfType<FileEntry>().Where(entry => selection.Contains(entry.FullPath))) _list.SelectedItems.Add(entry);
+        args.Handled = true;
         var files = new StringCollection(); files.AddRange(paths); var data = new DataObject(); data.SetFileDropList(files);
         data.SetData("Preferred DropEffect", new MemoryStream(BitConverter.GetBytes(2)));
         _desktopDrop = null; _controller.BeginDrag(); DragDropEffects result = DragDropEffects.None;
@@ -399,7 +421,7 @@ internal sealed class PanelWindow : Window
             double body = _preferences.Grid ? Math.Max(1, Math.Ceiling(entries.Count / (double)_preferences.GridColumns)) * 70 : Math.Max(1, entries.Count) * 34;
             _naturalHeight = Math.Min(_preferences.PanelMaxHeight, HeaderHeight + body + 14) + 2 * ShadowMargin;
             Height = _naturalHeight;
-            _count.Text = entries.Count == 0 ? "空文件夹" : $"{entries.Count} 个项目";
+            UpdateCount();
             await Dispatcher.InvokeAsync(() => { _list.UpdateLayout(); FindScroll()?.ScrollToVerticalOffset(offset); UpdateBranchHighlight(); }, DispatcherPriority.Loaded);
             await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ContextIdle);
             if (!_closed && !_retiring)
@@ -416,6 +438,11 @@ internal sealed class PanelWindow : Window
         catch (Exception) when (cancellation.IsCancellationRequested) { ReadCancelled = true; }
         catch (Exception error) { if (!_closed) _count.Text = "暂时无法读取此目录"; Paths.Log("Read folder: " + error.Message); }
         finally { _loading = false; _readCancellation = null; _readFinished.TrySetResult(); if (!_selectionOverride) CaptureState(); if (_refreshPending && !_controller.InteractionPaused) QueueRefresh(); }
+    }
+    private void UpdateCount()
+    {
+        int selected = _list.SelectedItems.Count;
+        _count.Text = EntryCount == 0 ? "空文件夹" : selected == 0 ? $"{EntryCount} 个项目" : $"{EntryCount} 个项目 · 已选 {selected} 项";
     }
     internal void RememberKeyboardFocus() { if (IsActive && _list.IsKeyboardFocusWithin) _restoreKeyboardFocus = true; }
     internal void FocusForKeyboard()
