@@ -36,6 +36,10 @@ internal static class Native
     [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(nint window, int attribute, ref int value, int size);
 
     internal static double Scale => Math.Max(1, GetDpiForSystem() / 96d);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] private static extern nint GetWindowLongPtr(nint window, int index);
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] private static extern nint SetWindowLongPtr(nint window, int index, nint value);
+    internal static void MakePassiveOverlay(nint window) => SetWindowLongPtr(window, -20, GetWindowLongPtr(window, -20) | 0x080000A0);
+    internal static bool IsPassiveOverlay(nint window) => (GetWindowLongPtr(window, -20) & 0x080000A0) == 0x080000A0;
     internal static void SendToBack(nint window) => SetWindowPos(window, 1, 0, 0, 0, 0, 0x0010 | 0x0001 | 0x0002);
     internal static bool PrimaryButtonDown => (GetAsyncKeyState(GetSystemMetrics(23) == 0 ? 1 : 2) & 0x8000) != 0;
     internal static bool ModifiersDown => (GetAsyncKeyState(0x10) & 0x8000) != 0 || (GetAsyncKeyState(0x11) & 0x8000) != 0 || (GetAsyncKeyState(0x12) & 0x8000) != 0 || (GetAsyncKeyState(0x5B) & 0x8000) != 0 || (GetAsyncKeyState(0x5C) & 0x8000) != 0;

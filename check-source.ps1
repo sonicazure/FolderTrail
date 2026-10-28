@@ -1,0 +1,21 @@
+﻿param([ValidateSet('Window', 'Shell')][string]$Mode = 'Window')
+$ErrorActionPreference = 'Stop'
+# Compile and inherit the complete private runtime environment from the supported entry point.
+& (Join-Path $PSScriptRoot 'build.ps1')
+if ($LASTEXITCODE -ne 0) { throw 'Source build failed.' }
+$privateCli = Join-Path $PSScriptRoot '.tools\cli-home'
+if ($env:DOTNET_CLI_HOME -ne $privateCli -or $env:DOTNET_GENERATE_ASPNET_CERTIFICATE -ne 'false' -or $env:DOTNET_CLI_TELEMETRY_OPTOUT -ne '1') { throw 'Private build environment was not applied.' }
+$compiledDirectory = Join-Path $PSScriptRoot 'src\FolderTrail.App\bin\Release\net10.0-windows'
+$compiledDll = Join-Path $compiledDirectory 'FolderTrail.dll'
+$flag = if ($Mode -eq 'Window') { '--interaction-check' } else { '--shell-check' }
+$reportName = if ($Mode -eq 'Window') { 'interaction-checks.json' } else { 'shell-checks.json' }
+$startedUtc = [DateTime]::UtcNow
+$check = Start-Process -FilePath (Join-Path $PSScriptRoot '.tools\dotnet\dotnet.exe') -ArgumentList ('"' + $compiledDll + '" ' + $flag) -WindowStyle Hidden -PassThru -Wait
+$reportPath = Join-Path $compiledDirectory ('artifacts\' + $reportName)
+if (-not (Test-Path -LiteralPath $reportPath) -or (Get-Item -LiteralPath $reportPath).LastWriteTimeUtc -lt $startedUtc) { throw 'This source check did not produce a current report.' }
+$report = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
+Copy-Item -LiteralPath $reportPath -Destination (Join-Path $PSScriptRoot ('artifacts\source-' + $reportName)) -Force
+if ($check.ExitCode -ne 0 -or $report.error -or $report.checks.Count -eq 0 -or @($report.checks | Where-Object { -not $_.passed }).Count -gt 0) { throw ('Source checks failed; preserved at ' + $reportPath) }
+$expectedHash = (Get-FileHash -LiteralPath $compiledDll -Algorithm SHA256).Hash
+if ($report.build.ApplicationSha256 -ne $expectedHash) { throw 'Source check report belongs to another binary.' }
+[pscustomobject]@{ Mode = $Mode; Checks = $report.checks.Count; Version = $report.build.Version; Report = $reportPath; PublishedAppChanged = $false }

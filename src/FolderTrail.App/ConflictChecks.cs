@@ -12,7 +12,7 @@ internal static class ConflictChecks
         string fixture = Path.Combine(Paths.ProjectRoot, "test-data", "conflict-checks", Guid.NewGuid().ToString("N"));
         string target = Path.Combine(fixture, "target"); Directory.CreateDirectory(target);
         var checks = new List<object>(); string phase = "preparing";
-        void Write(string? error = null) { Paths.WriteAtomic(Path.Combine(Paths.ProjectRoot, "artifacts", "conflict-checks.json"), JsonSerializer.Serialize(new { fixture, phase, checks, error }, new JsonSerializerOptions { WriteIndented = true })); }
+        void Write(string? error = null) { Paths.WriteAtomic(Path.Combine(Paths.ProjectRoot, "artifacts", "conflict-checks.json"), JsonSerializer.Serialize(new { build = CheckBuild.Identity, recordedAtUtc = DateTimeOffset.UtcNow, fixture, phase, checks, error }, new JsonSerializerOptions { WriteIndented = true })); }
         void Check(string name, bool value) { checks.Add(new { name, passed = value }); if (!value) throw new InvalidOperationException(name); }
         using var operations = new FileOperations(path => FileOperations.IsInside(path, fixture));
         try

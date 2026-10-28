@@ -8,7 +8,7 @@
     <ApplicationIcon>Assets\FolderTrail.ico</ApplicationIcon>
     <AssemblyName>FolderTrail</AssemblyName>
     <StartupObject>FolderTrail.Program</StartupObject>
-    <Version>0.2.1</Version>
+    <Version>0.2.2</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <!-- WPF owns process DPI awareness; WinForms is used only for the tray icon. -->
     <NoWarn>$(NoWarn);WFO0003</NoWarn>

@@ -13,6 +13,9 @@ public static class BranchVisual
     public static readonly DependencyProperty IsActiveProperty = DependencyProperty.RegisterAttached("IsActive", typeof(bool), typeof(BranchVisual), new FrameworkPropertyMetadata(false));
     public static bool GetIsActive(DependencyObject item) => (bool)item.GetValue(IsActiveProperty);
     public static void SetIsActive(DependencyObject item, bool value) => item.SetValue(IsActiveProperty, value);
+    public static readonly DependencyProperty IsDropTargetProperty = DependencyProperty.RegisterAttached("IsDropTarget", typeof(bool), typeof(BranchVisual), new FrameworkPropertyMetadata(false));
+    public static bool GetIsDropTarget(DependencyObject item) => (bool)item.GetValue(IsDropTargetProperty);
+    public static void SetIsDropTarget(DependencyObject item, bool value) => item.SetValue(IsDropTargetProperty, value);
 }
 
 internal static class PanelStyles
@@ -68,6 +71,9 @@ internal static class PanelStyles
         var branch = new Trigger { Property = BranchVisual.IsActiveProperty, Value = true };
         branch.Setters.Add(new Setter(Control.BackgroundProperty, Palette.BranchFill));
         branch.Setters.Add(new Setter(Control.BorderBrushProperty, Palette.Accent)); style.Triggers.Add(branch);
+        var drop = new Trigger { Property = BranchVisual.IsDropTargetProperty, Value = true };
+        drop.Setters.Add(new Setter(Control.BackgroundProperty, Palette.BranchFill));
+        drop.Setters.Add(new Setter(Control.BorderBrushProperty, Palette.Accent)); style.Triggers.Add(drop);
         return style;
     }
 

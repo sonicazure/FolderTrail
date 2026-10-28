@@ -41,6 +41,17 @@ internal static class ShellChecks
             var copyJournal = Run(new(FileAction.Copy, original, target, "可撤销复制.txt"));
             Check("copy adds one undo transaction", operations.UndoCount == 1 && copyJournal.Count == 1);
             Check("copy undo recycles created copy only", Undo() && File.Exists(original) && !File.Exists(copyJournal[0].Actual));
+            bool metadataRestored = false;
+            operations.RecordOrderUndoAsync(fixture, () => metadataRestored = true, false).GetAwaiter().GetResult();
+            Check("metadata-only arrangement creates one undo transaction", operations.UndoCount == 1);
+            Check("metadata-only undo does not alter source content", Undo() && metadataRestored && File.Exists(original));
+            var coupledMove = Run(new(FileAction.Move, original, target, "带顺序移动.txt"));
+            bool allowMetadataUndo = false; int metadataAttempts = 0;
+            operations.RecordOrderUndoAsync(fixture, () => { metadataAttempts++; return File.Exists(original) && allowMetadataUndo; }, true).GetAwaiter().GetResult();
+            Check("arrangement attaches to its native move transaction", operations.UndoCount == 1);
+            Check("native files restore before metadata undo and a canceled callback stays retryable", !Undo() && File.Exists(original) && !File.Exists(coupledMove[0].Actual) && operations.UndoCount == 1);
+            allowMetadataUndo = true;
+            Check("retrying metadata undo does not repeat the already restored file move", Undo() && metadataAttempts == 2 && operations.UndoCount == 0 && File.Exists(original));
             var renameJournal = Run(new(FileAction.Rename, original, Name: "改名撤销.txt"));
             Check("rename journal is reversible", Undo() && File.Exists(original) && !File.Exists(renameJournal[0].Actual));
             var chainedCopy = Run(new(FileAction.Copy, original, target, "链式复制.txt"));
@@ -132,6 +143,17 @@ internal static class ShellChecks
             clipboardSnapshot.SetData(System.Windows.DataFormats.FileDrop, new[] { original, original.ToUpperInvariant() });
             clipboardSnapshot.SetData("Preferred DropEffect", new MemoryStream(BitConverter.GetBytes(2)));
             Check("one clipboard snapshot preserves cut intent and unique file paths", TransferFormats.FilePaths(clipboardSnapshot.GetData(System.Windows.DataFormats.FileDrop)).Length == 1 && TransferFormats.PasteAction(clipboardSnapshot.GetData("Preferred DropEffect")) == FileAction.Move);
+            var optimizedMove = new System.Windows.DataObject();
+            TransferFormats.PrepareManagedTransfer(optimizedMove); TransferFormats.CompleteManagedTransfer(optimizedMove, FileAction.Move, true);
+            Check("a target managed move never asks the Shell source to delete originals", TransferFormats.Effect(optimizedMove.GetData("Performed DropEffect")) == 0);
+            Check("a managed cut paste reports logical move and paste completion", TransferFormats.Effect(optimizedMove.GetData("Logical Performed DropEffect")) == 2 && TransferFormats.Effect(optimizedMove.GetData("Paste Succeeded")) == 2);
+            Check("optimized external move is recognized when native drag returns none", TransferFormats.CompletedExternalDrop(optimizedMove, System.Windows.DragDropEffects.None));
+            var canceledDrop = new System.Windows.DataObject(); TransferFormats.PrepareManagedTransfer(canceledDrop);
+            Check("a canceled drag without a logical result remains canceled", !TransferFormats.CompletedExternalDrop(canceledDrop, System.Windows.DragDropEffects.None));
+            var optimizedCopy = new System.Windows.DataObject(); TransferFormats.CompleteManagedTransfer(optimizedCopy, FileAction.Copy);
+            Check("copy feedback preserves copy semantics without a cut completion", TransferFormats.Effect(optimizedCopy.GetData("Performed DropEffect")) == 1 && TransferFormats.Effect(optimizedCopy.GetData("Logical Performed DropEffect")) == 1 && !optimizedCopy.GetDataPresent("Paste Succeeded"));
+            Check("drop rejects moving a folder into itself or its descendant", !TransferFormats.CanDrop([target], target, false) && !TransferFormats.CanDrop([target], Path.Combine(target, "child"), true));
+            Check("same folder move is a no-op while same folder copy remains available", !TransferFormats.CanDrop([original], fixture, false) && TransferFormats.CanDrop([original], fixture, true));
             var moveJournal = Run(new(FileAction.Move, original, target));
             Check("move journal restores the original location", Undo() && File.Exists(original) && !File.Exists(moveJournal[0].Actual));
             Run(new(FileAction.Recycle, original));
@@ -284,7 +306,7 @@ internal static class ShellChecks
         void Write(string? error)
         {
             Directory.CreateDirectory(Path.Combine(Paths.ProjectRoot, "artifacts"));
-            File.WriteAllText(Path.Combine(Paths.ProjectRoot, "artifacts", "shell-checks.json"), JsonSerializer.Serialize(new { fixture, checks, performance, error }, new JsonSerializerOptions { WriteIndented = true }));
+            File.WriteAllText(Path.Combine(Paths.ProjectRoot, "artifacts", "shell-checks.json"), JsonSerializer.Serialize(new { build = CheckBuild.Identity, recordedAtUtc = DateTimeOffset.UtcNow, fixture, checks, performance, error }, new JsonSerializerOptions { WriteIndented = true }));
         }
     }
 }

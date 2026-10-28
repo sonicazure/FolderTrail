@@ -25,6 +25,21 @@ internal sealed partial class BrowserController
         void Check(string name, bool condition) { checks.Add(new { name, passed = condition }); if (!condition) throw new InvalidOperationException(name); }
         try
         {
+            if (Application.Current.MainWindow is LauncherWindow launcher)
+            {
+                string beforeConsoleTheme = Palette.Theme;
+                double beforeWidth = launcher.Width, beforeHeight = launcher.Height;
+                Palette.Theme = "Light"; await launcher.ExportPreviewAsync("console-light.png");
+                Palette.Theme = "Dark"; await launcher.ExportPreviewAsync("console-dark.png");
+                await launcher.ExportPreviewAsync("console-dark-settings.png", double.MaxValue);
+                launcher.Width = launcher.MinWidth; launcher.Height = launcher.MinHeight;
+                await launcher.ExportPreviewAsync("console-compact.png");
+                Check("console footer actions stay visible in the minimum window", launcher.FooterFits);
+                Check("console settings remain scrollable in the minimum window", launcher.SettingsScrolls);
+                launcher.Width = beforeWidth; launcher.Height = beforeHeight;
+                await launcher.ExportPreviewAsync("console-restored.png"); Palette.Theme = beforeConsoleTheme;
+            }
+            await RunOrderingChecksAsync(Check);
             foreach (bool grid in new[] { false, true })
             {
                 _preferences.Grid = grid;
@@ -32,6 +47,10 @@ internal sealed partial class BrowserController
                 await DemonstrateAsync(); await Task.Delay(250);
                 Check($"{grid}: four real WPF levels load", _windows.Count == 4 && _windows.All(window => window.EntryCount > 20));
                 Check($"{grid}: automated checks use background windows", _windows.All(window => !window.Topmost && !window.ShowActivated && !window.ShowInTaskbar));
+                int levelsBeforeFileDrag = _windows.Count;
+                BeginDrag();
+                try { Check($"{grid}: Escape during a native file drag does not dismiss its directory chain", !Escape() && _windows.Count == levelsBeforeFileDrag); }
+                finally { EndDrag(); }
                 Check($"{grid}: active parent branch remains highlighted", _windows.Take(3).Select((window, index) => window.BranchHighlighted(_windows[index + 1].State.Path)).All(value => value));
                 Check($"{grid}: windows remain within work area", _windows.All(window => Native.WorkArea(window.SourceRow.Center).Contains(window.ScreenBounds)));
                 Check($"{grid}: every immediate source row remains clear", _windows.Skip(1).All(window => !window.ScreenBounds.Intersects(window.SourceRow)));
@@ -79,6 +98,12 @@ internal sealed partial class BrowserController
                 {
                     await _files.ExecuteAsync([new(FileAction.NewFolder, Paths.DemoRoot, Name: undoFixtureName)], 0);
                     Check($"{grid}: gesture fixture has an undo record", _files.UndoCount == 1 && Directory.Exists(undoFixture));
+                    var preferencesBeforeTuning = _preferences;
+                    var windowsBeforeTuning = _windows.ToArray();
+                    var tuning = _preferences.Copy(); tuning.HoverMilliseconds = tuning.HoverMilliseconds == 2000 ? 1999 : tuning.HoverMilliseconds + 1; tuning.Theme = Palette.Theme;
+                    Check($"{grid}: tuning hover timing preserves live levels", Configure(tuning) && _windows.SequenceEqual(windowsBeforeTuning) && _windows[^1].State.ScrollOffset == offset);
+                    Check($"{grid}: tuning hover timing preserves scoped undo", _files.UndoCount == 1 && Directory.Exists(undoFixture));
+                    Configure(preferencesBeforeTuning); Palette.Theme = "Light";
                     var oldAnchor = _rootAnchor;
                     var rootPath = _session.Root;
                     var nextAnchor = new ScreenRect(oldAnchor.X + 100 * Native.Scale, oldAnchor.Y, oldAnchor.Width, oldAnchor.Height);
@@ -173,6 +198,20 @@ internal sealed partial class BrowserController
                     string last = panel.LastEntryPath; panel.SetCheckSelection(last, double.MaxValue); await Task.Delay(100); panel.CaptureState();
                     var lastBounds = panel.ItemBounds(last);
                     Check($"{grid}: final file can be reached by continuous scrolling", lastBounds != null && panel.CardBounds.Contains(lastBounds.Value));
+                    int readDelayBeforeRefresh = PanelWindow.CheckReadDelayMilliseconds;
+                    try
+                    {
+                        PanelWindow.CheckReadDelayMilliseconds = 2;
+                        var refreshing = panel.ReloadAsync(); await Task.Delay(40);
+                        string latestChoice = Directory.GetFiles(large).Order(StringComparer.OrdinalIgnoreCase).First();
+                        double latestOffset = grid ? 70 : 5;
+                        panel.SetCheckSelection(latestChoice, latestOffset); await Task.Delay(60);
+                        Check($"{grid}: selection can change while a directory refresh is reading", !refreshing.IsCompleted);
+                        await refreshing;
+                        Check($"{grid}: completed refresh keeps the user's latest selection and scroll", panel.State.SelectedPaths.Contains(latestChoice) && Math.Abs(panel.State.ScrollOffset - latestOffset) < 1);
+                    }
+                    finally { PanelWindow.CheckReadDelayMilliseconds = readDelayBeforeRefresh; }
+                    panel.SetCheckSelection(last, double.MaxValue); await Task.Delay(80);
                     if (grid)
                     {
                         string first = Directory.GetFiles(large).Order(StringComparer.OrdinalIgnoreCase).First();
@@ -234,7 +273,7 @@ internal sealed partial class BrowserController
             _preferences.DirectionGestures = oldGestures; _preferences.Grid = oldGrid; Palette.Theme = oldTheme;
             _checking = false;
             Dismiss(); Directory.CreateDirectory(Path.Combine(Paths.ProjectRoot, "artifacts"));
-            File.WriteAllText(Path.Combine(Paths.ProjectRoot, "artifacts", "interaction-checks.json"), JsonSerializer.Serialize(new { root = Paths.DemoRoot, data = Paths.Data, isolatedFixtures = Paths.CheckBase != null, checks, performance, error, note = "Real background WPF windows and file watchers with private temporary fixtures; controller-driven gestures, not physical mouse hold validation." }, new JsonSerializerOptions { WriteIndented = true }));
+            File.WriteAllText(Path.Combine(Paths.ProjectRoot, "artifacts", "interaction-checks.json"), JsonSerializer.Serialize(new { build = CheckBuild.Identity, recordedAtUtc = DateTimeOffset.UtcNow, root = Paths.DemoRoot, data = Paths.Data, isolatedFixtures = Paths.CheckBase != null, checks, performance, error, note = "Real background WPF windows and file watchers with private temporary fixtures; controller-driven gestures, not physical mouse hold validation." }, new JsonSerializerOptions { WriteIndented = true }));
         }
         return error == null;
     }

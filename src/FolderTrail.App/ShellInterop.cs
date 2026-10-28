@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 
 namespace FolderTrail;
 
-internal enum FileAction { Copy, Move, Rename, Recycle, NewFolder }
+internal enum FileAction { Copy, Move, Rename, Recycle, NewFolder, Arrange }
 internal sealed record ShellRequest(FileAction Action, string Source, string? Destination = null, string? Name = null);
 internal sealed record ShellChange(FileAction Action, string Original, string? Actual, string? Recycled, int Result);
 

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
@@ -53,7 +54,7 @@ internal static class Paths
 internal sealed class Preferences
 {
     public int HoverMilliseconds { get; set; } = 500;
-    public int HoldMilliseconds { get; set; } = 700;
+    public int HoldMilliseconds { get; set; } = 400;
     public bool DirectionGestures { get; set; } = true;
     public bool Grid { get; set; }
     public double PanelWidth { get; set; } = 288;
@@ -65,6 +66,8 @@ internal sealed class Preferences
     public string SortBy { get; set; } = "Name";
     public bool SortDescending { get; set; }
     public bool TestOnly { get; set; } = true;
+    public bool ManualFoldersFirst { get; set; } = true;
+    public Dictionary<string, string[]> ManualOrders { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
     internal static Preferences Load()
     {
@@ -80,12 +83,13 @@ internal sealed class Preferences
             settings.AnimationMilliseconds = Math.Clamp(settings.AnimationMilliseconds, 80, 350);
             if (settings.Theme != "Light" && settings.Theme != "Dark") settings.Theme = "System";
             if (settings.SortBy != "Modified" && settings.SortBy != "Type" && settings.SortBy != "Size") settings.SortBy = "Name";
+            settings.ManualOrders = ManualOrder.Copy(settings.ManualOrders);
             return settings;
         }
         catch (Exception error) { Paths.Log("Settings load: " + error.Message); return new(); }
     }
     internal void Save() => Paths.WriteAtomic(Path.Combine(Paths.Data, "settings.json"), JsonSerializer.Serialize(this, Json));
-    internal Preferences Copy() => (Preferences)MemberwiseClone();
+    internal Preferences Copy() { var copy = (Preferences)MemberwiseClone(); copy.ManualOrders = ManualOrder.Copy(ManualOrders); return copy; }
 }
 
 internal static class Palette
@@ -103,6 +107,9 @@ internal static class Palette
         try { return Convert.ToInt32(Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme", 1)) == 0; } catch { return false; }
     }
     internal static Brush Background => For(nameof(ThemeColors.Background));
+    internal static Brush Canvas => For(nameof(ThemeColors.Canvas));
+    internal static Brush ControlFill => For(nameof(ThemeColors.ControlFill));
+    internal static Brush Error => For(nameof(ThemeColors.Error));
     internal static Brush Foreground => For(nameof(ThemeColors.Foreground));
     internal static Brush Muted => For(nameof(ThemeColors.Muted));
     internal static Brush Border => For(nameof(ThemeColors.Border));
@@ -125,6 +132,9 @@ internal static class Palette
         internal void Notify() => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(null));
         private static Color Choose(string dark, string light) => (Color)ColorConverter.ConvertFromString(Palette.Dark ? dark : light);
         public Color Background => Choose("#242321", "#FFFEFB");
+        public Color Canvas => Choose("#1C1B19", "#F5F3EE");
+        public Color ControlFill => Choose("#302E2A", "#FFFEFB");
+        public Color Error => Choose("#F09D91", "#A4262C");
         public Color Foreground => Choose("#F4F4F4", "#1C1C1C");
         public Color Muted => Choose("#B1B1B1", "#646464");
         public Color Border => Choose("#554B3C", "#DCCEBA");

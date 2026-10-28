@@ -27,6 +27,7 @@ internal sealed class ShellWorker : IDisposable
 internal sealed record UndoRebase(UndoStep Previous, string? ContentBefore);
 internal sealed class UndoStep(ShellChange change, string? signature, string? targetBackup, string? sourceBackup, List<UndoRebase> rebases)
 {
+    internal Func<bool>? CustomUndo { get; init; }
     internal ShellChange Change { get; } = change;
     internal string? Signature { get; set; } = signature;
     internal string? TargetBackup { get; } = targetBackup;
@@ -44,6 +45,13 @@ internal sealed class FileOperations : IDisposable
     internal FileOperations(Func<string, bool> allowed) => _allowed = allowed;
     internal Task<List<ShellChange>> ExecuteAsync(IReadOnlyList<ShellRequest> requests, nint owner) => _worker.Run(() => Execute(requests, owner));
     internal Task DrainAsync() => _worker.Run(() => true);
+    internal Task RecordOrderUndoAsync(string folder, Func<bool> undo, bool attach) => _worker.Run(() =>
+    {
+        var step = new UndoStep(new(FileAction.Arrange, folder, null, null, 0), null, null, null, []) { CustomUndo = undo };
+        if (attach && _undo.TryPeek(out var transaction)) transaction.Insert(0, step);
+        else _undo.Push([step]);
+        return true;
+    });
     private List<ShellChange> Execute(IReadOnlyList<ShellRequest> requests, nint owner)
     {
         var steps = new List<UndoStep>(); var completed = new List<ShellChange>();
@@ -184,6 +192,11 @@ internal sealed class FileOperations : IDisposable
         for (int index = steps.Count - 1; index >= 0; index--)
         {
             var step = steps[index]; var change = step.Change;
+            if (step.CustomUndo != null)
+            {
+                if (!step.CustomUndo()) return false;
+                steps.RemoveAt(index); continue;
+            }
             if (change.Action != FileAction.Recycle && !MatchesSignature(change.Actual, step.Signature) && !confirm("“" + Path.GetFileName(change.Actual) + "”已发生变化，或暂时无法核对。是否仍要撤销？撤销中移除的内容会进入回收站。")) return false;
             if (change.Action == FileAction.Recycle)
             {

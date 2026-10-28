@@ -42,6 +42,7 @@ internal sealed partial class BrowserController : IDisposable
     private int _menuDepth;
     internal bool Busy => _busy;
     internal bool Checking => _checking;
+    internal bool Dragging => _dragging;
     internal bool InteractionPaused => _busy || _dragging || _menuDepth > 0 || GestureArmed;
     internal bool GestureArmed => _hold?.Armed == true;
     internal void BeginDrag() { _dragging = true; OwnDropReceived = false; _candidate = null; CancelNormalHold(); }
@@ -58,9 +59,15 @@ internal sealed partial class BrowserController : IDisposable
     internal bool Configure(Preferences preferences)
     {
         if (_busy || _dragging || GestureArmed) return false;
-        Dismiss(); _preferences = preferences; AccessPolicy.Current = preferences; Palette.Theme = preferences.Theme;
+        bool layoutChanged = _preferences.Grid != preferences.Grid || _preferences.PanelWidth != preferences.PanelWidth || _preferences.PanelMaxHeight != preferences.PanelMaxHeight || _preferences.GridColumns != preferences.GridColumns;
+        if (layoutChanged) Dismiss();
+        else CaptureViews();
+        _candidate = null; CancelNormalHold();
+        _preferences = preferences; AccessPolicy.Current = preferences; Palette.Theme = preferences.Theme;
+        foreach (var window in _windows) window.UpdatePreferences(preferences);
+        CheckMissingDirectories();
         _desktopHit = null; _desktopTriggered = false; _hasProbePoint = false;
-        Report("设置已保存，下次展开时生效"); return true;
+        Report(layoutChanged ? "设置已保存；下次展开时使用新的显示方式" : "设置已保存，当前目录位置已保留"); return true;
     }
     internal void ChangeSort(string? sortBy = null, bool? descending = null)
     {
@@ -73,6 +80,7 @@ internal sealed partial class BrowserController : IDisposable
     }
     internal void CancelNormalHold() { if (_hold?.Armed != true) _hold = null; }
     internal event Action<string>? StatusChanged;
+    internal event Action<Preferences>? PreferencesChanged;
 
     private sealed record PanelCandidate(PanelWindow Parent, FileEntry Entry, ScreenRect Anchor, long Since);
     private sealed record ViewSnapshot(LevelState State, ScreenRect Bounds, ScreenRect SourceRow, ExpandDirection ActualDirection);
@@ -224,7 +232,9 @@ internal sealed partial class BrowserController : IDisposable
                     _hold = new() { Path = hit.Path, Anchor = hit.Bounds, Down = point, Last = point, Since = Environment.TickCount64 };
                     return false;
                 }
-                if ((_menuDepth == 0 || !Native.IsOurs(point)) && _session.Visibility == SessionVisibility.Visible && !InsidePanels(point)) Dismiss();
+                // Settings and our own popups belong to the current browsing interaction.
+                // Clicking another application or the desktop still closes the whole chain.
+                if (_session.Visibility == SessionVisibility.Visible && !InsidePanels(point) && !Native.IsOurs(point)) Dismiss();
             }
             else if (message == 0x0200 && _hold != null) UpdateHold(point);
             else if (message == 0x0202 && _hold is { } hold)
@@ -420,7 +430,8 @@ internal sealed partial class BrowserController : IDisposable
     }
     private bool Escape()
     {
-        if (_busy || _menuDepth > 0) return false;
+        // The native drag loop owns Escape while transferring files. Cancel the drag, not the directory chain.
+        if (_busy || _dragging || _menuDepth > 0) return false;
         if (Native.ModifiersDown && _hold?.Armed != true) return false;
         if (_hold != null) { CancelGesture(); return true; }
         if (_session.Visibility != SessionVisibility.Visible) return false;
@@ -494,6 +505,8 @@ internal sealed partial class BrowserController : IDisposable
             await Task.Delay(_preferences.AnimationMilliseconds + 160);
             if (!_windows.Contains(parent)) return;
             string child = Path.Combine(parent.State.Path, name);
+            if (!Directory.Exists(child)) child = Directory.EnumerateDirectories(parent.State.Path).Where(AccessPolicy.Allows).Order(StringComparer.OrdinalIgnoreCase).FirstOrDefault() ?? child;
+            parent.EnsureEntryVisible(child);
             var anchor = parent.ItemBounds(child);
             if (anchor == null) break;
             OpenChild(parent, child, anchor.Value, directions[stage++], true);
@@ -520,18 +533,25 @@ internal sealed partial class BrowserController : IDisposable
         catch (Exception error) { Paths.Log("System menu: " + error); MessageBox.Show(owner, "暂时无法打开系统菜单：" + error.Message, "径览"); }
         finally { _busy = false; foreach (var window in _windows) window.Topmost = true; CheckMissingDirectories(); Application.Current.Dispatcher.BeginInvoke(new Action(RefreshViews), DispatcherPriority.Background); }
     }
-    internal async Task OperateAsync(IReadOnlyList<ShellRequest> requests, PanelWindow owner)
+    internal async Task<bool> OperateAsync(IReadOnlyList<ShellRequest> requests, PanelWindow owner, ManualPlacement? placement = null)
     {
-        if (_busy || GestureArmed || requests.Count == 0 || !_windows.Contains(owner) || !owner.IsVisible) return;
+        if (_busy || GestureArmed || requests.Count == 0 || !_windows.Contains(owner) || !owner.IsVisible) return false;
+        bool complete = false;
         owner.RememberKeyboardFocus();
         _busy = true; _candidate = null; _hold = null;
         foreach (var window in _windows) window.Topmost = false;
         try
         {
             Report("正在处理文件；较长的操作会显示 Windows 进度窗口");
-            var changes = await _files.ExecuteAsync(requests, new WindowInteropHelper(owner).Handle);
+            int undoBefore = _files.UndoCount;
+            var nativeRequests = requests.Where(request => placement == null || request.Action != FileAction.Move || !FileOperations.Same(Path.GetDirectoryName(request.Source), placement.Folder)).ToArray();
+            var changes = nativeRequests.Length == 0 ? new List<ShellChange>() : await _files.ExecuteAsync(nativeRequests, new WindowInteropHelper(owner).Handle);
+            complete = changes.Count == nativeRequests.Length;
             foreach (var window in _windows) window.ApplyChanges(changes);
-            Report(changes.Count == 0 ? "本次没有更改文件" : $"已完成 {changes.Count} 项操作，可按 Ctrl+Z 撤销");
+            var names = changes.Where(change => change.Actual != null && FileOperations.Same(Path.GetDirectoryName(change.Actual), placement?.Folder)).Select(change => Path.GetFileName(change.Actual!))
+                .Concat(placement == null ? [] : requests.Where(request => request.Action == FileAction.Move && FileOperations.Same(Path.GetDirectoryName(request.Source), placement.Folder)).Select(request => Path.GetFileName(request.Source))).ToArray();
+            bool ordered = await SaveOrderChangesAsync(changes, placement, names, _files.UndoCount > undoBefore);
+            Report(ordered ? "已保存排列顺序，可按 Ctrl+Z 撤销" : changes.Count == 0 ? "本次没有更改文件" : $"已完成 {changes.Count} 项操作，可按 Ctrl+Z 撤销");
         }
         catch (OperationCanceledException) { Report("已取消，已完成的部分仍保留撤销记录"); }
         catch (Exception error) { Paths.Log("File operation: " + error); MessageBox.Show(owner, error.Message, "径览", MessageBoxButton.OK, MessageBoxImage.Information); }
@@ -543,6 +563,7 @@ internal sealed partial class BrowserController : IDisposable
             foreach (var window in _windows.ToArray()) await window.ReloadAsync();
             SaveDiagnostics();
         }
+        return complete;
     }
     internal async Task UndoAsync(PanelWindow owner)
     {
@@ -588,24 +609,32 @@ internal sealed partial class BrowserController : IDisposable
 
 internal sealed class DirectionHint : Window
 {
-    private readonly TextBlock _label;
+    private readonly System.Windows.Shapes.Path _arrow;
+    private readonly Canvas _canvas;
+    private static readonly Geometry ArrowGeometry = Geometry.Parse("M10,24 H40 L31,15 Q27,11 31,7 Q35,3 39,7 L59,27 Q64,32 59,37 L39,57 Q35,61 31,57 Q27,53 31,49 L40,40 H10 Q4,40 4,34 V30 Q4,24 10,24 Z");
+    private static readonly Geometry ReadyGeometry = Geometry.Parse("M32,5 L43,16 H36 V28 H48 V21 L59,32 L48,43 V36 H36 V48 H43 L32,59 L21,48 H28 V36 H16 V43 L5,32 L16,21 V28 H28 V16 H21 Z");
     private long _updatedAt;
     private ExpandDirection? _lastDirection;
     internal DirectionHint(bool topmost = true)
     {
-        Width = 160; Height = 40; WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize; AllowsTransparency = true; Background = Brushes.Transparent;
+        Width = 76; Height = 76; WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize; AllowsTransparency = true; Background = Brushes.Transparent;
         ShowActivated = false; ShowInTaskbar = false; Topmost = topmost; IsHitTestVisible = false;
-        _label = new TextBlock { FontSize = 14, Foreground = Palette.Foreground, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
-        Content = new Border { Background = Palette.Header, BorderBrush = Palette.Border, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6), Child = _label };
+        SourceInitialized += (_, _) => Native.MakePassiveOverlay(new WindowInteropHelper(this).Handle);
+        _arrow = new System.Windows.Shapes.Path { Width = 64, Height = 64, Data = ReadyGeometry, Fill = Palette.Accent, Stroke = new SolidColorBrush(Color.FromArgb(185, 72, 44, 16)), StrokeThickness = 1.1, StrokeLineJoin = PenLineJoin.Round, Effect = new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 7, ShadowDepth = 2, Opacity = 0.35 } };
+        _canvas = new Canvas { Background = Brushes.Transparent };
+        Canvas.SetLeft(_arrow, 6); Canvas.SetTop(_arrow, 6); _canvas.Children.Add(_arrow); Content = _canvas;
     }
     internal void Update(ScreenPoint point, ExpandDirection? direction)
     {
         long now = Environment.TickCount64;
         if (direction == _lastDirection && now - _updatedAt < 16) return;
         _lastDirection = direction; _updatedAt = now;
-        string arrow = direction switch { ExpandDirection.Right => "→", ExpandDirection.Left => "←", ExpandDirection.Down => "↓", ExpandDirection.Up => "↑", _ => "↔" };
-        _label.Text = arrow + "  " + (direction == null ? "拖动选择方向" : BrowserController.DirectionName(direction.Value));
-        var rect = PointerTipPlacement.Place(point, new(Width * Native.Scale, Height * Native.Scale), Native.WorkArea(point), 18 * Native.Scale);
+        _arrow.Data = direction == null ? ReadyGeometry : ArrowGeometry;
+        double rotation = direction switch { ExpandDirection.Left => 180, ExpandDirection.Up => 270, ExpandDirection.Down => 90, _ => 0 };
+        _arrow.RenderTransform = new RotateTransform(rotation, 32, 32);
+        System.Windows.Automation.AutomationProperties.SetName(this, direction == null ? "可选择展开方向" : BrowserController.DirectionName(direction.Value));
+        var rect = PointerTipPlacement.Place(point, new(Width * Native.Scale, Height * Native.Scale), Native.WorkArea(point), 12 * Native.Scale);
         Left = rect.X / Native.Scale; Top = rect.Y / Native.Scale;
     }
+    internal UIElement ArrowVisual => _canvas;
 }
