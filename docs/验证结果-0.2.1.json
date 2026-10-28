@@ -1,6 +1,6 @@
 {
   "Version": "0.2.1",
-  "RecordedAtUtc": "2026-10-28T18:45:58.6473262+00:00",
+  "RecordedAtUtc": "2026-10-28T20:20:44.7208164+00:00",
   "CoreChecks": 75,
   "DistinctCurrentChecks": 242,
   "Reports": [
@@ -70,23 +70,26 @@
     }
   ],
   "CurrentNativeConflictRegression": {
-    "Status": "interrupted",
-    "CompletedChecks": 8,
-    "IncludedInCurrentTotal": false,
-    "LastPhase": "failed"
+    "PassedChecks": 7,
+    "LastPhase": "failed",
+    "RecordedChecks": 8,
+    "Error": "System.InvalidOperationException: cancel preserves conflicting target\r\n   at FolderTrail.ConflictChecks.<>c__DisplayClass0_0.<Run>g__Check|1(String name, Boolean value) in D:\\Coding Project\\FolderTrail\\src\\FolderTrail.App\\ConflictChecks.cs:line 16\r\n   at FolderTrail.ConflictChecks.Run() in D:\\Coding Project\\FolderTrail\\src\\FolderTrail.App\\ConflictChecks.cs:line 42",
+    "FailedChecks": 1,
+    "Status": "not-validated-failed-run",
+    "IncludedInCurrentTotal": false
   },
   "PreviousNativeConflictBaseline": {
     "Version": "0.2.0",
     "PassedChecks": 10
   },
   "Package": {
-    "Entries": 475,
-    "Sha256": "08286432172D6377CFAD2040E8B92464CA4B002A166975843AEE207DE4602A9D",
-    "ExcludesSettingsLogsTestDataAndSdk": true,
+    "MatchesCurrentApplication": true,
     "File": "FolderTrail-0.2.1-portable.zip",
+    "Sha256": "08286432172D6377CFAD2040E8B92464CA4B002A166975843AEE207DE4602A9D",
+    "Entries": 475,
     "Bytes": 76205009,
     "ApplicationSha256": "2B0D4B87D43FD6EB28E5BA7AA00ADBB4CC8E517304B68BDB60874ECE7293B27E",
-    "MatchesCurrentApplication": true
+    "ExcludesSettingsLogsTestDataAndSdk": true
   },
   "Note": "WPF windows and native file operations are separate from physical mouse, full desktop drag and keyboard focus acceptance. Portable window checks repeat the same cases and are not added twice."
 }
