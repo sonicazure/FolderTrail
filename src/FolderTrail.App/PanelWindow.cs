@@ -144,6 +144,7 @@ internal sealed class PanelWindow : Window
         layout.SetBinding(ToolTipProperty, new Binding(nameof(FileEntry.Name))); layout.SetValue(ToolTipService.InitialShowDelayProperty, 500);
         layout.SetValue(ToolTipService.ShowDurationProperty, 10000);
         var icon = new FrameworkElementFactory(typeof(Image)); icon.SetBinding(Image.SourceProperty, new Binding(nameof(FileEntry.Icon)));
+        icon.SetValue(RenderOptions.BitmapScalingModeProperty, BitmapScalingMode.HighQuality);
         icon.SetValue(FrameworkElement.WidthProperty, grid ? 30d : 16d); icon.SetValue(FrameworkElement.HeightProperty, grid ? 30d : 16d);
         icon.SetValue(FrameworkElement.MarginProperty, grid ? new Thickness(0, 3, 0, 6) : new Thickness(0, 0, 8, 0));
         if (!grid) icon.SetValue(DockPanel.DockProperty, Dock.Left); layout.AppendChild(icon);
@@ -202,7 +203,7 @@ internal sealed class PanelWindow : Window
         Add("粘贴    Ctrl+V", () => _ = PasteAsync(entry.IsDirectory ? entry.FullPath : State.Path));
         Add("重命名    F2", () => _ = RenameAsync(entry));
         Add("移到回收站    Delete", () => _ = DeleteAsync());
-        Add("撤销    Ctrl+Z", () => _ = _controller.UndoAsync(this));
+        AddUndo(menu);
         menu.Items.Add(new Separator());
         Add("复制路径", () => Clipboard.SetText(entry.FullPath));
         Add("在资源管理器中显示", () => _controller.ShowInExplorer(entry.FullPath, true));
@@ -226,7 +227,7 @@ internal sealed class PanelWindow : Window
         var menu = new ContextMenu();
         void Add(string label, Action action) { var item = new MenuItem { Header = label }; item.Click += (_, _) => action(); menu.Items.Add(item); }
         Add("新建文件夹", () => _ = NewFolderAsync()); Add("粘贴    Ctrl+V", () => _ = PasteAsync(State.Path));
-        Add("撤销    Ctrl+Z", () => _ = _controller.UndoAsync(this));
+        AddUndo(menu);
         Add("在资源管理器中打开此文件夹", () => _controller.ShowInExplorer(State.Path, false));
         menu.Items.Add(new Separator());
         var sort = new MenuItem { Header = "排序方式" }; menu.Items.Add(sort);
@@ -239,6 +240,13 @@ internal sealed class PanelWindow : Window
         reverse.Click += (_, _) => _controller.ChangeSort(descending: reverse.IsChecked); sort.Items.Add(reverse);
         menu.Opened += (_, _) => { foreach (var item in sort.Items.OfType<MenuItem>()) if (item.Tag is string key) item.IsChecked = _preferences.SortBy == key; reverse.IsChecked = _preferences.SortDescending; };
         TrackMenu(menu); return menu;
+    }
+    private void AddUndo(ContextMenu menu)
+    {
+        var undo = new MenuItem { Header = "撤销    Ctrl+Z", ToolTip = "撤销本组中的上一次操作；关闭整组会清空记录" };
+        undo.Click += (_, _) => _ = _controller.UndoAsync(this);
+        menu.Opened += (_, _) => undo.IsEnabled = _controller.CanUndo;
+        menu.Items.Add(undo);
     }
     private void TrackMenu(ContextMenu menu) { menu.Opened += (_, _) => _controller.MenuOpened(); menu.Closed += (_, _) => _controller.MenuClosed(); }
     private async void OnKeyDown(object sender, KeyEventArgs args)

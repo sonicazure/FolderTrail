@@ -186,7 +186,7 @@ internal sealed class LauncherWindow : Window
         var status = new TextBlock { Text = "可以先点“四层示例”，观察各层如何展开。", TextWrapping = TextWrapping.Wrap, Foreground = Palette.Muted, Margin = new Thickness(0, 0, 0, 8) };
         controller.StatusChanged += message => status.Text = message;
         root.Children.Add(status);
-        root.Children.Add(new TextBlock { Text = "支持复制、剪切、粘贴、回收站、重命名、新建和 Ctrl+Z。桌面接入关闭时仅操作测试资料；目前支持普通本地目录。", FontSize = 11, TextWrapping = TextWrapping.Wrap, Foreground = Palette.Muted, Margin = new Thickness(0, 0, 0, 10) });
+        root.Children.Add(new TextBlock { Text = "支持复制、剪切、粘贴、回收站、重命名、新建和 Ctrl+Z。打开文件后暂时隐藏可恢复原路径；Esc 或点击面板外关闭整组，会清空撤销记录。桌面接入关闭时仅操作测试资料。", FontSize = 11, TextWrapping = TextWrapping.Wrap, Foreground = Palette.Muted, Margin = new Thickness(0, 0, 0, 10) });
         var quit = new Button { Content = "退出径览", HorizontalAlignment = HorizontalAlignment.Right, Padding = new Thickness(12, 5, 12, 5) };
         quit.Click += (_, _) => exit(); root.Children.Add(quit);
         SourceInitialized += (_, _) => Native.DarkTitle(new WindowInteropHelper(this).Handle, Palette.Dark);

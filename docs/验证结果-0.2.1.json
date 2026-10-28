@@ -1,6 +1,6 @@
 {
   "Version": "0.2.1",
-  "RecordedAtUtc": "2026-10-28T18:41:53.6739103+00:00",
+  "RecordedAtUtc": "2026-10-28T18:45:58.6473262+00:00",
   "CoreChecks": 75,
   "DistinctCurrentChecks": 242,
   "Reports": [
@@ -9,19 +9,19 @@
       "Checks": 80,
       "Failed": 0,
       "Error": null,
-      "Root": "D:\\Coding Project\\FolderTrail\\artifacts\\qa-ac292e28\\径览测试资料",
-      "Data": "D:\\Coding Project\\FolderTrail\\artifacts\\qa-ac292e28\\data",
+      "Root": "D:\\Coding Project\\FolderTrail\\artifacts\\qa-e05e47dc\\径览测试资料",
+      "Data": "D:\\Coding Project\\FolderTrail\\artifacts\\qa-e05e47dc\\data",
       "IsolatedFixtures": true,
       "Performance": [
         {
           "grid": false,
           "items": 1000,
-          "loadMilliseconds": 129.2027
+          "loadMilliseconds": 133.8719
         },
         {
           "grid": true,
           "items": 1000,
-          "loadMilliseconds": 170.2608
+          "loadMilliseconds": 103.0246
         }
       ]
     },
@@ -52,41 +52,41 @@
       "Checks": 80,
       "Failed": 0,
       "Error": null,
-      "Root": "D:\\Coding Project\\FolderTrail\\artifacts\\package-08f4d68352014302820f494ee032b9da\\FolderTrail\\artifacts\\qa-c4028014\\径览测试资料",
-      "Data": "D:\\Coding Project\\FolderTrail\\artifacts\\package-08f4d68352014302820f494ee032b9da\\FolderTrail\\artifacts\\qa-c4028014\\data",
+      "Root": "D:\\Coding Project\\FolderTrail\\artifacts\\package-40e7d630df284dec92a46a45814c29ad\\FolderTrail\\artifacts\\qa-7070681c\\径览测试资料",
+      "Data": "D:\\Coding Project\\FolderTrail\\artifacts\\package-40e7d630df284dec92a46a45814c29ad\\FolderTrail\\artifacts\\qa-7070681c\\data",
       "IsolatedFixtures": true,
       "Performance": [
         {
           "grid": false,
           "items": 1000,
-          "loadMilliseconds": 133.0316
+          "loadMilliseconds": 120.1105
         },
         {
           "grid": true,
           "items": 1000,
-          "loadMilliseconds": 134.563
+          "loadMilliseconds": 151.7221
         }
       ]
     }
   ],
   "CurrentNativeConflictRegression": {
+    "Status": "interrupted",
     "CompletedChecks": 8,
     "IncludedInCurrentTotal": false,
-    "Status": "interrupted",
     "LastPhase": "failed"
   },
   "PreviousNativeConflictBaseline": {
-    "PassedChecks": 10,
-    "Version": "0.2.0"
+    "Version": "0.2.0",
+    "PassedChecks": 10
   },
   "Package": {
+    "Entries": 475,
+    "Sha256": "08286432172D6377CFAD2040E8B92464CA4B002A166975843AEE207DE4602A9D",
     "ExcludesSettingsLogsTestDataAndSdk": true,
     "File": "FolderTrail-0.2.1-portable.zip",
-    "Bytes": 76204720,
-    "Sha256": "F7E4387E0EDFADD96714860E43DB460EAB1A65F4AABA5F1710D32B26924CC434",
-    "MatchesCurrentApplication": true,
-    "ApplicationSha256": "71FE56B8E82F86E6182C557D42CA3D448D2B6DB75F2C834D3EEDFD05C145919C",
-    "Entries": 475
+    "Bytes": 76205009,
+    "ApplicationSha256": "2B0D4B87D43FD6EB28E5BA7AA00ADBB4CC8E517304B68BDB60874ECE7293B27E",
+    "MatchesCurrentApplication": true
   },
   "Note": "WPF windows and native file operations are separate from physical mouse, full desktop drag and keyboard focus acceptance. Portable window checks repeat the same cases and are not added twice."
 }

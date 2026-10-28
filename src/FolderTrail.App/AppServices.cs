@@ -152,7 +152,8 @@ internal static class ShellIcons
         return Cache.GetOrAdd(key, _ =>
         {
             var info = new SHFILEINFO();
-            SHGetFileInfo(folder ? "folder" : "sample" + key, folder ? 0x10u : 0x80u, ref info, (uint)Marshal.SizeOf<SHFILEINFO>(), 0x100 | 0x1 | 0x10);
+            // Retain the native large source so the grid and scaled displays do not enlarge a tiny list icon.
+            SHGetFileInfo(folder ? "folder" : "sample" + key, folder ? 0x10u : 0x80u, ref info, (uint)Marshal.SizeOf<SHFILEINFO>(), 0x100 | 0x10);
             if (info.Icon == 0) return null;
             try { var image = Imaging.CreateBitmapSourceFromHIcon(info.Icon, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions()); image.Freeze(); return image; }
             finally { DestroyIcon(info.Icon); }

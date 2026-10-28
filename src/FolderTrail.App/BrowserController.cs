@@ -547,6 +547,7 @@ internal sealed partial class BrowserController : IDisposable
     internal async Task UndoAsync(PanelWindow owner)
     {
         if (_busy || GestureArmed || !_windows.Contains(owner) || !owner.IsVisible) return;
+        if (!CanUndo) { Report("这一组还没有可撤销的操作；关闭整组后，旧记录会清空"); return; }
         owner.RememberKeyboardFocus();
         _busy = true; _candidate = null; _hold = null;
         foreach (var window in _windows) window.Topmost = false;
@@ -560,6 +561,7 @@ internal sealed partial class BrowserController : IDisposable
         catch (Exception error) { Paths.Log("Undo: " + error); MessageBox.Show(owner, error.Message, "径览", MessageBoxButton.OK, MessageBoxImage.Information); }
         finally { _busy = false; foreach (var window in _windows) window.Topmost = true; CheckMissingDirectories(); foreach (var window in _windows.ToArray()) await window.ReloadAsync(); SaveDiagnostics(); }
     }
+    internal bool CanUndo => !_busy && _files.UndoCount > 0;
     private void SaveDiagnostics()
     {
         if (_disposed) return;
