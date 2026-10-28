@@ -4,6 +4,7 @@ using System.Collections.Specialized;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -31,6 +32,15 @@ internal sealed class PanelWindow : Window
     private readonly TranslateTransform _slide = new();
     private readonly DispatcherTimer _refreshTimer = new() { Interval = TimeSpan.FromMilliseconds(180) };
     private FileSystemWatcher? _watcher;
+    private int _refreshQueued;
+    private long _refreshSince;
+    private CancellationTokenSource? _readCancellation;
+    private readonly TaskCompletionSource _readStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private TaskCompletionSource _readFinished = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal Task ReadStarted => _readStarted.Task;
+    internal Task ReadFinished => _readFinished.Task;
+    internal bool ReadCancelled { get; private set; }
+    internal static int CheckReadDelayMilliseconds { get; set; }
     private bool _loading, _closed, _refreshPending, _retiring, _selectionOverride, _restoreKeyboardFocus;
     private string? _activeBranch;
     private int _animationVersion;
@@ -51,13 +61,15 @@ internal sealed class PanelWindow : Window
     {
         _controller = controller; _preferences = preferences; Level = level; State = state;
         ActualDirection = state.Direction;
-        Title = "径览 · " + Path.GetFileName(state.Path);
+        Title = "径览 · " + Paths.DisplayName(state.Path);
         Width = preferences.PanelWidth + 2 * ShadowMargin; Height = HeaderHeight + 80;
         WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize; AllowsTransparency = true;
-        ShowInTaskbar = Program.UiCheck; ShowActivated = false; Topmost = true;
+        ShowInTaskbar = Program.UiCheck && !controller.Checking; ShowActivated = false; Topmost = !controller.Checking;
         Background = Brushes.Transparent; Foreground = Palette.Foreground;
         FontFamily = new FontFamily("Segoe UI, Microsoft YaHei UI"); FontSize = 12;
         UseLayoutRounding = true; SnapsToDevicePixels = true;
+        Resources.Add(typeof(ToolTip), PanelStyles.Tooltip());
+        ToolTipService.SetShowDuration(this, 10000);
         _card = new Border
         {
             Margin = new Thickness(ShadowMargin), CornerRadius = new CornerRadius(9),
@@ -71,12 +83,12 @@ internal sealed class PanelWindow : Window
         headerGrid.ColumnDefinitions.Add(new ColumnDefinition());
         headerGrid.Children.Add(new Border { Background = Palette.Accent, CornerRadius = new CornerRadius(1) });
         var details = new StackPanel { Margin = new Thickness(12, 0, 0, 0) }; Grid.SetColumn(details, 1); headerGrid.Children.Add(details);
-        details.Children.Add(new TextBlock { Text = Path.GetFileName(state.Path), FontSize = 14, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 24, 0), TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = state.Path });
+        details.Children.Add(new TextBlock { Text = Paths.DisplayName(state.Path), FontSize = 14, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 24, 0), TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = state.Path });
         details.Children.Add(new TextBlock { Text = state.Path, FontSize = 10.5, LineHeight = 13, Height = 29, Margin = new Thickness(0, 3, 0, 2), TextWrapping = TextWrapping.Wrap, TextTrimming = TextTrimming.CharacterEllipsis, Foreground = Palette.Muted, ToolTip = state.Path });
         _count = new TextBlock { Foreground = Palette.Muted, FontSize = 10.5, Text = "正在读取…" }; details.Children.Add(_count);
         header.Child = headerGrid; DockPanel.SetDock(header, Dock.Top); dock.Children.Add(header);
         _list = new ListBox { BorderThickness = new Thickness(0), Background = Brushes.Transparent, Foreground = Palette.Foreground, SelectionMode = SelectionMode.Extended, Padding = new Thickness(5, 6, 5, 6), HorizontalContentAlignment = HorizontalAlignment.Stretch };
-        System.Windows.Automation.AutomationProperties.SetName(_list, Path.GetFileName(state.Path) + "中的文件");
+        System.Windows.Automation.AutomationProperties.SetName(_list, Paths.DisplayName(state.Path) + "中的文件");
         _list.Resources.Add(typeof(ScrollBar), PanelStyles.Scrollbar());
         ScrollViewer.SetHorizontalScrollBarVisibility(_list, ScrollBarVisibility.Disabled);
         ScrollViewer.SetVerticalScrollBarVisibility(_list, ScrollBarVisibility.Auto);
@@ -107,7 +119,7 @@ internal sealed class PanelWindow : Window
         }));
         dock.Children.Add(_list);
         Loaded += async (_, _) => { try { await ReloadAsync(); StartWatcher(); } finally { _ready.TrySetResult(); } };
-        Closed += (_, _) => { _closed = true; _watcher?.Dispose(); _refreshTimer.Stop(); _ready.TrySetResult(); };
+        Closed += (_, _) => { _closed = true; _readCancellation?.Cancel(); _watcher?.Dispose(); _refreshTimer.Stop(); _ready.TrySetResult(); };
         _refreshTimer.Tick += async (_, _) => { _refreshTimer.Stop(); await ReloadAsync(); _controller.CheckMissingDirectories(); };
     }
 
@@ -130,6 +142,7 @@ internal sealed class PanelWindow : Window
         var template = new DataTemplate(typeof(FileEntry));
         var layout = new FrameworkElementFactory(grid ? typeof(StackPanel) : typeof(DockPanel));
         layout.SetBinding(ToolTipProperty, new Binding(nameof(FileEntry.Name))); layout.SetValue(ToolTipService.InitialShowDelayProperty, 500);
+        layout.SetValue(ToolTipService.ShowDurationProperty, 10000);
         var icon = new FrameworkElementFactory(typeof(Image)); icon.SetBinding(Image.SourceProperty, new Binding(nameof(FileEntry.Icon)));
         icon.SetValue(FrameworkElement.WidthProperty, grid ? 30d : 16d); icon.SetValue(FrameworkElement.HeightProperty, grid ? 30d : 16d);
         icon.SetValue(FrameworkElement.MarginProperty, grid ? new Thickness(0, 3, 0, 6) : new Thickness(0, 0, 8, 0));
@@ -267,9 +280,10 @@ internal sealed class PanelWindow : Window
     {
         try
         {
-            if (!Clipboard.ContainsFileDropList()) return;
-            var action = TransferFormats.PasteAction(Clipboard.GetData("Preferred DropEffect"));
-            var paths = Clipboard.GetFileDropList().Cast<string>().Where(FileOperations.Exists).ToArray();
+            var clipboard = Clipboard.GetDataObject();
+            if (clipboard == null || !clipboard.GetDataPresent(DataFormats.FileDrop)) return;
+            var action = TransferFormats.PasteAction(clipboard.GetData("Preferred DropEffect"));
+            var paths = TransferFormats.FilePaths(clipboard.GetData(DataFormats.FileDrop)).Where(FileOperations.Exists).ToArray();
             await _controller.OperateAsync(paths.Select(path => new ShellRequest(action, path, target)).ToArray(), this);
         }
         catch (System.Runtime.InteropServices.COMException error) { Paths.Log("Paste: " + error.Message); }
@@ -342,17 +356,25 @@ internal sealed class PanelWindow : Window
     internal async Task ReloadAsync()
     {
         if (_closed || _retiring) return;
-        if (_controller.InteractionPaused && _list.ItemsSource != null) { _refreshPending = true; return; }
+        if ((_controller.InteractionPaused || !IsVisible) && _list.ItemsSource != null) { _refreshPending = true; return; }
+        if (!AccessPolicy.Allows(State.Path) || !Directory.Exists(State.Path)) { _controller.CheckMissingDirectories(); return; }
         if (_loading) { _refreshPending = true; return; }
-        _refreshPending = false;
+        _refreshPending = false; _refreshSince = 0;
         RememberKeyboardFocus();
         if (!_selectionOverride) CaptureState();
         _selectionOverride = false; _loading = true; string[] selected = State.SelectedPaths; double offset = State.ScrollOffset;
+        using var cancellation = new CancellationTokenSource();
+        _readCancellation = cancellation; ReadCancelled = false;
+        _readFinished = new(TaskCreationOptions.RunContinuationsAsynchronously); _readStarted.TrySetResult();
+        var token = cancellation.Token;
+        var comparer = new FileEntryComparer(_preferences);
         try
         {
             var entries = await Task.Run(() => Directory.EnumerateFileSystemEntries(State.Path, "*", new EnumerationOptions { IgnoreInaccessible = false, AttributesToSkip = FileAttributes.Hidden | FileAttributes.System, RecurseSubdirectories = false })
                 .Select(path =>
                 {
+                    token.ThrowIfCancellationRequested();
+                    if (_controller.Checking && CheckReadDelayMilliseconds > 0 && token.WaitHandle.WaitOne(CheckReadDelayMilliseconds)) token.ThrowIfCancellationRequested();
                     try
                     {
                         var attributes = File.GetAttributes(path);
@@ -361,7 +383,7 @@ internal sealed class PanelWindow : Window
                         return new FileEntry(path, Path.GetFileName(path), directory, ShellIcons.For(path, directory), info.LastWriteTimeUtc, info is FileInfo file ? file.Length : 0);
                     }
                     catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return null; }
-                }).OfType<FileEntry>().OrderBy(entry => entry, new FileEntryComparer(_preferences)).ToList());
+                }).OfType<FileEntry>().OrderBy(entry => entry, Comparer<FileEntry>.Create((first, second) => { token.ThrowIfCancellationRequested(); return comparer.Compare(first, second); })).ToList(), token);
             if (_closed || _retiring) return;
             if (_controller.InteractionPaused && _list.ItemsSource != null) { _refreshPending = true; _selectionOverride = true; return; }
             _list.ItemsSource = entries; EntryCount = entries.Count;
@@ -383,8 +405,9 @@ internal sealed class PanelWindow : Window
                 }
             }
         }
+        catch (Exception) when (cancellation.IsCancellationRequested) { ReadCancelled = true; }
         catch (Exception error) { if (!_closed) _count.Text = "暂时无法读取此目录"; Paths.Log("Read folder: " + error.Message); }
-        finally { _loading = false; if (!_selectionOverride) CaptureState(); if (_refreshPending && !_controller.InteractionPaused) QueueRefresh(); }
+        finally { _loading = false; _readCancellation = null; _readFinished.TrySetResult(); if (!_selectionOverride) CaptureState(); if (_refreshPending && !_controller.InteractionPaused) QueueRefresh(); }
     }
     internal void RememberKeyboardFocus() { if (IsActive && _list.IsKeyboardFocusWithin) _restoreKeyboardFocus = true; }
     internal void FocusForKeyboard()
@@ -395,7 +418,7 @@ internal sealed class PanelWindow : Window
         _list.ScrollIntoView(entry); _list.UpdateLayout();
         if (_list.ItemContainerGenerator.ContainerFromItem(entry) is ListBoxItem item) item.Focus(); else _list.Focus();
     }
-    internal void ResumeRefresh() { if (_refreshPending) QueueRefresh(); }
+    internal void ResumeRefresh() { if (_refreshPending) { _refreshSince = Environment.TickCount64 - 1000; QueueRefresh(); } }
     internal void ApplyChanges(IEnumerable<ShellChange> changes, bool selectArrivals = true)
     {
         var arriving = new List<string>();
@@ -423,7 +446,23 @@ internal sealed class PanelWindow : Window
         }
         catch (Exception error) { Paths.Log("Watcher: " + error.Message); }
     }
-    private void QueueRefresh() { if (!_closed && !_retiring) Dispatcher.BeginInvoke(() => { if (_closed || _retiring) return; _refreshTimer.Stop(); _refreshTimer.Start(); }); }
+    private void QueueRefresh()
+    {
+        if (_closed || _retiring || Interlocked.Exchange(ref _refreshQueued, 1) != 0) return;
+        Dispatcher.BeginInvoke(() =>
+        {
+            Interlocked.Exchange(ref _refreshQueued, 0);
+            if (_closed || _retiring) return;
+            _refreshPending = true;
+            if (!IsVisible) return;
+            long now = Environment.TickCount64;
+            if (_refreshSince == 0) _refreshSince = now;
+            // Quiet bursts settle for 180 ms; continuous updates must still appear within about a second.
+            _refreshTimer.Stop();
+            _refreshTimer.Interval = TimeSpan.FromMilliseconds(Math.Min(180, Math.Max(10, 1000 - (now - _refreshSince))));
+            _refreshTimer.Start();
+        });
+    }
     internal void CaptureState()
     {
         if (_loading || _closed || _retiring || _list.ItemsSource == null) return;
@@ -476,7 +515,10 @@ internal sealed class PanelWindow : Window
     internal void Place(ScreenRect rect, ExpandDirection? direction = null) { if (direction != null) ActualDirection = direction.Value; Width = rect.Width / Native.Scale; Height = rect.Height / Native.Scale; Left = rect.X / Native.Scale; Top = rect.Y / Native.Scale; }
     internal void Reveal(ExpandDirection direction)
     {
-        int version = ++_animationVersion; BeginAnimation(OpacityProperty, null); Opacity = 0; Show(); _ = RevealWhenReady(version, direction);
+        int version = ++_animationVersion; BeginAnimation(OpacityProperty, null); Opacity = 0; Show();
+        if (_controller.Checking) Native.SendToBack(new System.Windows.Interop.WindowInteropHelper(this).Handle);
+        ResumeRefresh();
+        _ = RevealWhenReady(version, direction);
     }
     private async Task RevealWhenReady(int version, ExpandDirection direction)
     {
@@ -494,7 +536,7 @@ internal sealed class PanelWindow : Window
     internal void Retire(bool immediate = false)
     {
         if (_closed || _retiring) return;
-        _retiring = true; ++_animationVersion; IsHitTestVisible = false; _watcher?.Dispose(); _refreshTimer.Stop();
+        _retiring = true; ++_animationVersion; IsHitTestVisible = false; _readCancellation?.Cancel(); _watcher?.Dispose(); _refreshTimer.Stop();
         if (immediate || !IsVisible || !_preferences.Animations) { Close(); return; }
         var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(90)); fade.Completed += (_, _) => { if (!_closed) Close(); }; BeginAnimation(OpacityProperty, fade);
     }

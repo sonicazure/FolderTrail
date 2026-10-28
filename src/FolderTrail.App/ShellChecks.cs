@@ -61,6 +61,64 @@ internal static class ShellChecks
             bool chainPrompted = false;
             Check("earlier undo still warns about a modification predating the rename", !Undo(_ => { chainPrompted = true; return false; }) && chainPrompted && File.Exists(externalChain[0].Actual));
             Undo(_ => true);
+            string bulkSource = Path.Combine(fixture, "批量来源"), bulkTarget = Path.Combine(fixture, "批量目标");
+            Directory.CreateDirectory(bulkSource); Run(new(FileAction.NewFolder, fixture, Name: "批量目标"));
+            var bulkFiles = new List<string>();
+            for (int item = 0; item < 12; item++) { string path = Path.Combine(bulkSource, $"批量资料 {item:00}.txt"); File.WriteAllText(path, "批量内容 " + item); bulkFiles.Add(path); }
+            var bulkCopied = operations.ExecuteAsync(bulkFiles.ConvertAll(path => new ShellRequest(FileAction.Copy, path, bulkTarget)), 0).GetAwaiter().GetResult();
+            Check("native batch copy reports every completed item", bulkCopied.Count == 12 && Directory.GetFiles(bulkSource).Length == 12 && Directory.GetFiles(bulkTarget).Length == 12);
+            Check("native batch copy has one reversible transaction", operations.UndoCount == 2 && Undo() && Directory.GetFiles(bulkTarget).Length == 0);
+            var bulkMoved = operations.ExecuteAsync(bulkFiles.ConvertAll(path => new ShellRequest(FileAction.Move, path, bulkTarget)), 0).GetAwaiter().GetResult();
+            Check("native batch move and undo restore every original", bulkMoved.Count == 12 && Directory.GetFiles(bulkSource).Length == 0 && Undo() && Directory.GetFiles(bulkSource).Length == 12);
+            var bulkRecycled = operations.ExecuteAsync(bulkFiles.ConvertAll(path => new ShellRequest(FileAction.Recycle, path)), 0).GetAwaiter().GetResult();
+            Check("native batch recycle retains every restore identity", bulkRecycled.Count == 12 && bulkRecycled.TrueForAll(change => change.Recycled != null) && Directory.GetFiles(bulkSource).Length == 0);
+            Check("native batch recycle undo restores all contents", Undo() && Directory.GetFiles(bulkSource).Length == 12 && File.ReadAllText(bulkFiles[11]) == "批量内容 11");
+            var bulkFolders = new List<string>();
+            foreach (string label in new[] { "目录甲", "目录乙" }) { string path = Path.Combine(bulkSource, label); Directory.CreateDirectory(Path.Combine(path, "内层")); File.WriteAllText(Path.Combine(path, "内层", "资料.txt"), label); bulkFolders.Add(path); }
+            var foldersCopied = operations.ExecuteAsync(bulkFolders.ConvertAll(path => new ShellRequest(FileAction.Copy, path, bulkTarget)), 0).GetAwaiter().GetResult();
+            Check("native batch folder copy retains top level journal identities", foldersCopied.Count == 2 && File.ReadAllText(Path.Combine(bulkTarget, "目录甲", "内层", "资料.txt")) == "目录甲");
+            Check("native batch folder undo removes only copied trees", Undo() && Directory.GetFileSystemEntries(bulkTarget).Length == 0 && File.Exists(Path.Combine(bulkSource, "目录乙", "内层", "资料.txt")));
+            Check("parent folder undo remains valid after several native batches", Undo() && !Directory.Exists(bulkTarget));
+            Run(new(FileAction.NewFolder, fixture, Name: "批量外部变更"));
+            string alteredParent = Path.Combine(fixture, "批量外部变更");
+            operations.ExecuteAsync(bulkFiles.GetRange(0, 2).ConvertAll(path => new ShellRequest(FileAction.Copy, path, alteredParent)), 0).GetAwaiter().GetResult();
+            string externalChild = Path.Combine(alteredParent, "其他程序新增.txt"); File.WriteAllText(externalChild, "必须保留并提示");
+            Check("batch undo preserves an unrelated external child", Undo() && Directory.GetFiles(alteredParent).Length == 1 && File.Exists(externalChild));
+            bool parentPrompted = false;
+            Check("parent undo cannot hide unrelated external changes behind its own batch", !Undo(_ => { parentPrompted = true; return false; }) && parentPrompted && File.Exists(externalChild));
+            Undo(_ => true);
+            string? crossBase = Environment.GetEnvironmentVariable("FOLDERTRAIL_CROSS_VOLUME_CHECK_ROOT");
+            if (!string.IsNullOrWhiteSpace(crossBase))
+            {
+                crossBase = Path.GetFullPath(crossBase);
+                if (!Path.IsPathFullyQualified(crossBase) || FileOperations.Same(Path.GetPathRoot(crossBase), Path.GetPathRoot(fixture)))
+                    throw new IOException("Cross volume checks require an explicit fixture base on another local drive.");
+                Directory.CreateDirectory(crossBase);
+                string crossFixture = Path.Combine(crossBase, Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(crossFixture);
+                try
+                {
+                    using var cross = new FileOperations(path => FileOperations.IsInside(path, fixture) || FileOperations.IsInside(path, crossFixture));
+                    List<ShellChange> CrossRun(ShellRequest request) => cross.ExecuteAsync([request], 0).GetAwaiter().GetResult();
+                    bool CrossUndo() => cross.UndoAsync(0, _ => false).GetAwaiter().GetResult();
+                    string crossSource = CrossRun(new(FileAction.Copy, original, target, "跨盘来源.txt"))[0].Actual!;
+                    var crossMoved = CrossRun(new(FileAction.Move, crossSource, crossFixture));
+                    Check("cross volume move reports its completed destination", crossMoved.Count == 1 && FileOperations.Same(crossMoved[0].Actual, Path.Combine(crossFixture, "跨盘来源.txt")));
+                    Check("cross volume move removes source and retains exact content", !File.Exists(crossSource) && File.ReadAllText(crossMoved[0].Actual!) == File.ReadAllText(original));
+                    Check("cross volume move undo restores its original drive", CrossUndo() && File.Exists(crossSource) && !File.Exists(crossMoved[0].Actual));
+                    Check("earlier copy undo remains valid after a cross volume round trip", CrossUndo() && !File.Exists(crossSource) && File.Exists(original));
+                    var crossBatch = cross.ExecuteAsync(bulkFiles.GetRange(0, 2).ConvertAll(path => new ShellRequest(FileAction.Move, path, crossFixture)), 0).GetAwaiter().GetResult();
+                    Check("cross volume batch reports both completed source deletions", crossBatch.Count == 2 && !File.Exists(bulkFiles[0]) && !File.Exists(bulkFiles[1]) && Directory.GetFiles(crossFixture).Length == 2);
+                    Check("cross volume batch undo restores all original contents", CrossUndo() && File.ReadAllText(bulkFiles[0]) == "批量内容 0" && File.ReadAllText(bulkFiles[1]) == "批量内容 1" && Directory.GetFiles(crossFixture).Length == 0);
+                    string treeSource = CrossRun(new(FileAction.Copy, bulkFolders[0], target))[0].Actual!;
+                    var crossTree = CrossRun(new(FileAction.Move, treeSource, crossFixture));
+                    Check("cross volume folder move preserves nested content", crossTree.Count == 1 && !Directory.Exists(treeSource) && File.ReadAllText(Path.Combine(crossTree[0].Actual!, "内层", "资料.txt")) == "目录甲");
+                    Check("cross volume folder undo restores only its original tree", CrossUndo() && File.ReadAllText(Path.Combine(treeSource, "内层", "资料.txt")) == "目录甲" && !Directory.Exists(crossTree[0].Actual));
+                    Check("copied tree undo remains valid after a cross volume round trip", CrossUndo() && !Directory.Exists(treeSource) && Directory.Exists(bulkFolders[0]));
+                    performance.Add(new { crossVolumeSource = Path.GetPathRoot(fixture), crossVolumeDestination = Path.GetPathRoot(crossFixture), crossVolumeChecks = 9 });
+                }
+                finally { FileOperations.DeleteJournalDirectory(crossFixture, crossBase); }
+            }
             string caseName = "CaseSensitiveName.TXT"; string caseOriginal = Path.Combine(fixture, caseName);
             File.WriteAllText(caseOriginal, "大小写改名验证");
             Run(new(FileAction.Rename, caseOriginal, Name: "casesensitivename.txt"));
@@ -70,6 +128,10 @@ internal static class ShellChecks
             Check("explicit native cut clipboard requests move", TransferFormats.PasteAction(new MemoryStream(BitConverter.GetBytes(2))) == FileAction.Move);
             Check("explicit copy clipboard preserves source", TransferFormats.PasteAction(BitConverter.GetBytes(1)) == FileAction.Copy);
             Check("truncated or ambiguous clipboard effect never implies cut", TransferFormats.PasteAction(new byte[] { 2 }) == FileAction.Copy && TransferFormats.PasteAction(BitConverter.GetBytes(3)) == FileAction.Copy);
+            var clipboardSnapshot = new System.Windows.DataObject();
+            clipboardSnapshot.SetData(System.Windows.DataFormats.FileDrop, new[] { original, original.ToUpperInvariant() });
+            clipboardSnapshot.SetData("Preferred DropEffect", new MemoryStream(BitConverter.GetBytes(2)));
+            Check("one clipboard snapshot preserves cut intent and unique file paths", TransferFormats.FilePaths(clipboardSnapshot.GetData(System.Windows.DataFormats.FileDrop)).Length == 1 && TransferFormats.PasteAction(clipboardSnapshot.GetData("Preferred DropEffect")) == FileAction.Move);
             var moveJournal = Run(new(FileAction.Move, original, target));
             Check("move journal restores the original location", Undo() && File.Exists(original) && !File.Exists(moveJournal[0].Actual));
             Run(new(FileAction.Recycle, original));
@@ -145,12 +207,20 @@ internal static class ShellChecks
             var treeCopy = Run(new(FileAction.Copy, tree, target));
             Check("directory copy preserves nested data", File.ReadAllText(Path.Combine(treeCopy[0].Actual!, "子目录", "资料.txt")) == "树内容");
             Check("directory copy undo preserves original nested data", Undo() && Directory.Exists(tree) && !Directory.Exists(treeCopy[0].Actual));
+            string preservedNeighbor = Path.Combine(target, "尾分隔符操作后应保留.txt"); File.WriteAllText(preservedNeighbor, "保留邻居");
+            var trailingFolderCopy = Run(new(FileAction.Copy, tree + Path.DirectorySeparatorChar, target));
+            Check("trailing directory separator retains the actual copied folder identity", trailingFolderCopy.Count == 1 && FileOperations.Same(trailingFolderCopy[0].Actual, Path.Combine(target, Path.GetFileName(tree))));
+            Check("trailing separator copy undo preserves unrelated destination files", Undo() && Directory.Exists(target) && File.ReadAllText(preservedNeighbor) == "保留邻居" && !Directory.Exists(Path.Combine(target, Path.GetFileName(tree))));
+            Check("shell namespace restore identities are safe to compare with filesystem selections", !FileOperations.Same("::{645FF040-5081-101B-9F08-00AA002F954E}\\item", original) && !FileOperations.IsInside("::{645FF040-5081-101B-9F08-00AA002F954E}\\item", fixture));
             bool rejected = false;
             try { Run(new(FileAction.Move, tree, Path.Combine(tree, "子目录"))); } catch (IOException) { rejected = true; }
             Check("move into own descendant is rejected", rejected && File.Exists(Path.Combine(tree, "子目录", "资料.txt")));
             var preferences = new Preferences(); var comparer = new FileEntryComparer(preferences);
             Check("natural ordering puts 2 before 10", comparer.Compare(new("a", "材料2.txt", false, null), new("b", "材料10.txt", false, null)) < 0);
             preferences.SortDescending = true;
+            Check("an in progress sort keeps its original preference snapshot", comparer.Compare(new("a", "材料2.txt", false, null), new("b", "材料10.txt", false, null)) < 0);
+            comparer = new FileEntryComparer(preferences);
+            Check("a new descending sort reverses natural filename order", comparer.Compare(new("a", "材料2.txt", false, null), new("b", "材料10.txt", false, null)) > 0);
             Check("folders remain first in descending order", comparer.Compare(new("a", "目录", true, null), new("b", "资料.txt", false, null)) < 0);
             Run(new(FileAction.Copy, original, target, "清空历史.txt"));
             operations.ClearAsync().GetAwaiter().GetResult();
@@ -166,6 +236,10 @@ internal static class ShellChecks
             bool cleanupRejected = false;
             try { FileOperations.DeleteJournalDirectory(fixture, cleanupBase); } catch (IOException) { cleanupRejected = true; }
             Check("journal cleanup rejects unrelated folders", cleanupRejected && File.Exists(original));
+            string guardedRoot = Path.Combine(fixture, "清理范围根"); Directory.CreateDirectory(guardedRoot); File.WriteAllText(Path.Combine(guardedRoot, "保留.txt"), "范围根不可删除");
+            bool guardedRootRejected = false;
+            try { FileOperations.DeleteJournalDirectory(guardedRoot + Path.DirectorySeparatorChar, guardedRoot); } catch (IOException) { guardedRootRejected = true; }
+            Check("trailing separator cannot bypass the journal root guard", guardedRootRejected && File.Exists(Path.Combine(guardedRoot, "保留.txt")));
             string markedRoot = Path.Combine(fixture, "独立项目"); Directory.CreateDirectory(markedRoot); File.WriteAllText(Path.Combine(markedRoot, ".foldertrail-project"), "");
             string projectApp = Path.Combine(markedRoot, "app"); Directory.CreateDirectory(projectApp);
             Check("development app uses its explicitly marked parent", FileOperations.Same(Paths.ResolveProjectRoot(projectApp), markedRoot));

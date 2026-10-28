@@ -1,10 +1,18 @@
 using System;
 using System.IO;
+using System.Collections.Specialized;
+using System.Linq;
 
 namespace FolderTrail;
 
 internal static class TransferFormats
 {
+    internal static string[] FilePaths(object? raw) => (raw switch
+    {
+        string[] array => array,
+        StringCollection collection => collection.Cast<string>().ToArray(),
+        _ => Array.Empty<string>()
+    }).Where(path => !string.IsNullOrWhiteSpace(path)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
     // An untagged file clipboard is a copy. Only an explicit Shell MOVE marks a cut.
     internal static FileAction PasteAction(object? preferredEffect)
     {

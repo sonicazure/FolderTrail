@@ -21,8 +21,9 @@ internal static class Program
         bool interactionCheck = Array.IndexOf(Environment.GetCommandLineArgs(), "--interaction-check") >= 0;
         if (Array.IndexOf(Environment.GetCommandLineArgs(), "--shell-check") >= 0) return ShellChecks.Run();
         if (Array.IndexOf(Environment.GetCommandLineArgs(), "--conflict-check") >= 0) return ConflictChecks.Run();
-        using var mutex = new Mutex(true, "Local\\FolderTrail.Prototype", out bool created);
-        using var activate = new EventWaitHandle(false, EventResetMode.AutoReset, "Local\\FolderTrail.Prototype.Activate");
+        string instanceName = interactionCheck ? "Local\\FolderTrail.Prototype.Check" : "Local\\FolderTrail.Prototype";
+        using var mutex = new Mutex(true, instanceName, out bool created);
+        using var activate = new EventWaitHandle(false, EventResetMode.AutoReset, instanceName + ".Activate");
         if (!created)
         {
             if (interactionCheck) return 2;
@@ -34,8 +35,15 @@ internal static class Program
         System.Drawing.Icon? trayIcon = null;
         RegisteredWaitHandle? wait = null;
         UserPreferenceChangedEventHandler? themeChanged = null;
+        string? checkDirectory = null;
+        bool checkPassed = false;
         try
         {
+            if (interactionCheck)
+            {
+                do { checkDirectory = Path.Combine(Paths.ProjectRoot, "artifacts", "qa-" + Guid.NewGuid().ToString("N")[..8]); } while (Directory.Exists(checkDirectory));
+                Directory.CreateDirectory(checkDirectory); Paths.CheckBase = checkDirectory;
+            }
             Directory.CreateDirectory(Paths.Data);
             string probe = Path.Combine(Paths.Data, ".write-check-" + Guid.NewGuid().ToString("N"));
             try { File.WriteAllText(probe, ""); }
@@ -48,10 +56,11 @@ internal static class Program
             SystemEvents.UserPreferenceChanged += themeChanged;
             controller = new BrowserController(preferences);
             var window = new LauncherWindow(controller, preferences, () => { if (!controller.Busy) application.Shutdown(interactionCheck ? 3 : 0); });
+            if (interactionCheck) { window.ShowActivated = false; window.ShowInTaskbar = false; }
             application.MainWindow = window;
             void ShowWindow() { window.Show(); if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal; window.Activate(); }
             trayIcon = Environment.ProcessPath is { } executable ? System.Drawing.Icon.ExtractAssociatedIcon(executable) : null;
-            tray = new Forms.NotifyIcon { Text = "FolderTrail 径览 · 试用版", Icon = trayIcon ?? System.Drawing.SystemIcons.Application, Visible = true };
+            tray = new Forms.NotifyIcon { Text = "FolderTrail 径览 · 试用版", Icon = trayIcon ?? System.Drawing.SystemIcons.Application, Visible = !interactionCheck };
             var menu = new Forms.ContextMenuStrip();
             menu.Items.Add("设置与测试", null, (_, _) => application.Dispatcher.Invoke(ShowWindow));
             menu.Items.Add("退出", null, (_, _) => application.Dispatcher.Invoke(() => { if (!controller.Busy) application.Shutdown(interactionCheck ? 3 : 0); }));
@@ -69,9 +78,10 @@ internal static class Program
             if (interactionCheck)
             {
                 Paths.WriteAtomic(Path.Combine(Paths.ProjectRoot, "artifacts", "interaction-checks.json"), "{\"status\":\"running\",\"checks\":[],\"error\":\"Check has not completed.\"}");
-                window.Loaded += async (_, _) => { bool passed = await controller.RunInteractionChecksAsync(); application.Shutdown(passed ? 0 : 1); };
+                window.Loaded += async (_, _) => { checkPassed = await controller.RunInteractionChecksAsync(); application.Shutdown(checkPassed ? 0 : 1); };
             }
-            window.Show(); return application.Run();
+            window.Show(); if (interactionCheck) Native.SendToBack(new WindowInteropHelper(window).Handle);
+            return application.Run();
         }
         catch (Exception error)
         {
@@ -86,6 +96,12 @@ internal static class Program
             if (themeChanged != null) SystemEvents.UserPreferenceChanged -= themeChanged;
             if (tray != null) { tray.Visible = false; tray.Dispose(); }
             trayIcon?.Dispose();
+            if (checkDirectory != null && checkPassed)
+            {
+                try { FileOperations.DeleteJournalDirectory(checkDirectory, Path.Combine(Paths.ProjectRoot, "artifacts")); }
+                catch (Exception cleanupError) when (cleanupError is System.IO.IOException or UnauthorizedAccessException) { Paths.Log("Check cleanup: " + cleanupError.Message); }
+            }
+            Paths.CheckBase = null;
             if (created) mutex.ReleaseMutex();
         }
     }

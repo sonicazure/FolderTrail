@@ -153,7 +153,7 @@ internal sealed class ProgressSink(ShellRequest request) : IFileOperationProgres
     public int PostMoveItem(uint flags, IShellItem item, IShellItem target, string? name, int result, IShellItem? created) => Post(item, result, created);
     public int PreCopyItem(uint flags, IShellItem item, IShellItem target, string? name) => Pre(item);
     public int PostCopyItem(uint flags, IShellItem item, IShellItem target, string? name, int result, IShellItem? created) => Post(item, result, created);
-    public int PreDeleteItem(uint flags, IShellItem item) => (flags & 0x80) == 0 ? unchecked((int)0x800704C7) : Pre(item);
+    public int PreDeleteItem(uint flags, IShellItem item) => request.Action == FileAction.Recycle && (flags & 0x80) == 0 ? unchecked((int)0x800704C7) : Pre(item);
     public int PostDeleteItem(uint flags, IShellItem item, int result, IShellItem? created) => Post(item, result, created);
     public int PreNewItem(uint flags, IShellItem target, string name) => Pre(target);
     public int PostNewItem(uint flags, IShellItem target, string name, string? template, uint attributes, int result, IShellItem? created) => Post(target, result, created);

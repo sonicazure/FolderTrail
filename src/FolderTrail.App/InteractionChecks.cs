@@ -31,6 +31,7 @@ internal sealed partial class BrowserController
                 Palette.Theme = "Light";
                 await DemonstrateAsync(); await Task.Delay(250);
                 Check($"{grid}: four real WPF levels load", _windows.Count == 4 && _windows.All(window => window.EntryCount > 20));
+                Check($"{grid}: automated checks use background windows", _windows.All(window => !window.Topmost && !window.ShowActivated && !window.ShowInTaskbar));
                 Check($"{grid}: active parent branch remains highlighted", _windows.Take(3).Select((window, index) => window.BranchHighlighted(_windows[index + 1].State.Path)).All(value => value));
                 Check($"{grid}: windows remain within work area", _windows.All(window => Native.WorkArea(window.SourceRow.Center).Contains(window.ScreenBounds)));
                 Check($"{grid}: every immediate source row remains clear", _windows.Skip(1).All(window => !window.ScreenBounds.Intersects(window.SourceRow)));
@@ -39,6 +40,13 @@ internal sealed partial class BrowserController
                 Check($"{grid}: switching theme updates existing panels and scrollbars", _windows.All(window => window.CardColor == Color.FromRgb(36, 35, 33) && window.ScrollbarColor == Color.FromRgb(118, 107, 92)));
                 Palette.Theme = "Light"; await Task.Delay(40);
                 Check($"{grid}: switching theme keeps all window identities", _windows.SequenceEqual(themeWindows) && _windows.All(window => window.CardColor == Color.FromRgb(255, 254, 251) && window.ScrollbarColor == Color.FromRgb(205, 189, 165)));
+                var tooltipStyle = PanelStyles.Tooltip();
+                var tooltipTemplate = (DataTemplate)tooltipStyle.Setters.OfType<Setter>().Single(setter => setter.Property == System.Windows.Controls.ContentControl.ContentTemplateProperty).Value;
+                var tooltipText = (System.Windows.Controls.TextBlock)tooltipTemplate.LoadContent();
+                string fullName = new string('长', 251) + ".txt"; tooltipText.DataContext = fullName;
+                await Application.Current.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.DataBind);
+                tooltipText.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                Check($"{grid}: maximum length filename hint wraps without truncating text ({tooltipText.Text.Length}, {tooltipText.DesiredSize})", tooltipText.Text == fullName && tooltipText.DesiredSize.Width <= 330 && tooltipText.DesiredSize.Height > 30);
                 var deepest = _windows[^1];
                 if (grid) Check("grid retains exactly four columns with its scrollbar visible", deepest.FirstRowColumns == 4);
                 string selected = Directory.GetFiles(deepest.State.Path).Order(StringComparer.OrdinalIgnoreCase).First();
@@ -134,6 +142,10 @@ internal sealed partial class BrowserController
                 Check($"{grid}: escape closes the entire group", Escape() && _windows.Count == 0);
                 OpenFromLauncher(); await _windows[0].Ready;
                 Check($"{grid}: explicit close starts again at the first level", _windows.Count == 1 && _windows[0].State.SelectedPaths.Length == 0 && _windows[0].State.ScrollOffset == 0);
+                var desktopDown = _rootAnchor.Center;
+                _hold = new() { Path = Paths.DemoRoot, Anchor = _rootAnchor, Down = desktopDown, Last = desktopDown, Since = Environment.TickCount64 };
+                UpdateHold(new(desktopDown.X + 2 * Native.Scale, desktopDown.Y));
+                Check($"{grid}: a small ordinary desktop drag cancels the pending hold", _hold == null && !GestureArmed);
                 Dismiss();
             }
             _preferences.Grid = false;
@@ -171,7 +183,47 @@ internal sealed partial class BrowserController
                         await panel.ReloadAsync(); await Task.Delay(80);
                         Check("1000 item grid refresh preserves last selection", panel.State.SelectedPaths.Contains(last) && panel.ItemBounds(last) != null);
                     }
+                    if (!grid)
+                    {
+                        int initialCount = panel.EntryCount;
+                        string streaming = Path.Combine(large, "持续写入自检.txt");
+                        var writer = Task.Run(async () => { for (int update = 0; update < 30; update++) { File.WriteAllText(streaming, update.ToString()); await Task.Delay(75); } });
+                        try
+                        {
+                            await Task.Delay(1700);
+                            Check("continuous filesystem activity cannot postpone refresh indefinitely", panel.EntryCount == initialCount + 1);
+                        }
+                        finally { await writer; File.Delete(streaming); await panel.ReloadAsync(); }
+                        TemporarilyHide();
+                        string hiddenChange = Path.Combine(large, "隐藏期间新增自检.txt");
+                        try
+                        {
+                            File.WriteAllText(hiddenChange, "恢复面板时再更新"); await Task.Delay(300);
+                            Check("hidden panels defer unnecessary directory reads", panel.EntryCount == initialCount);
+                            OpenRoot(Paths.DemoRoot, _rootAnchor, ExpandDirection.Right, false); await Task.Delay(400);
+                            Check("restored panels apply changes from their hidden period", panel.EntryCount == initialCount + 1);
+                        }
+                        finally { File.Delete(hiddenChange); await panel.ReloadAsync(); }
+                    }
                 }
+                Dismiss(); _preferences.Grid = false; OpenFromLauncher(); await _windows[0].Ready;
+                var slowParent = _windows[0];
+                int oldReadDelay = PanelWindow.CheckReadDelayMilliseconds;
+                try
+                {
+                    PanelWindow.CheckReadDelayMilliseconds = 8;
+                    OpenChild(slowParent, large, slowParent.ItemBounds(large)!.Value, ExpandDirection.Right, false);
+                    var slowPanel = _windows[^1]; await slowPanel.ReadStarted;
+                    Check("slow directory enumeration runs without blocking its parent", !slowPanel.Ready.IsCompleted && ReferenceEquals(_windows[0], slowParent));
+                    PanelWindow.CheckReadDelayMilliseconds = 0;
+                    string fastSibling = Path.Combine(Paths.DemoRoot, "01 项目资料");
+                    OpenChild(slowParent, fastSibling, slowParent.ItemBounds(fastSibling)!.Value, ExpandDirection.Right, false);
+                    await slowPanel.ReadFinished.WaitAsync(TimeSpan.FromSeconds(2)); await _windows[^1].Ready;
+                    Check("switching branches cancels the retired directory read", slowPanel.ReadCancelled && _windows.Count == 2 && FileOperations.Same(_windows[^1].State.Path, fastSibling));
+                    await Task.Delay(150);
+                    Check("canceled directory read leaves no retired window", Application.Current.Windows.OfType<PanelWindow>().Count() == _windows.Count);
+                }
+                finally { PanelWindow.CheckReadDelayMilliseconds = oldReadDelay; }
             }
             finally { Dismiss(); if (FileOperations.IsInside(large, Paths.DemoRoot)) Directory.Delete(large, true); }
             Dismiss();
@@ -182,7 +234,7 @@ internal sealed partial class BrowserController
             _preferences.DirectionGestures = oldGestures; _preferences.Grid = oldGrid; Palette.Theme = oldTheme;
             _checking = false;
             Dismiss(); Directory.CreateDirectory(Path.Combine(Paths.ProjectRoot, "artifacts"));
-            File.WriteAllText(Path.Combine(Paths.ProjectRoot, "artifacts", "interaction-checks.json"), JsonSerializer.Serialize(new { root = Paths.DemoRoot, checks, performance, error, note = "Real WPF windows and file watchers; controller-driven gestures, not physical mouse hold validation." }, new JsonSerializerOptions { WriteIndented = true }));
+            File.WriteAllText(Path.Combine(Paths.ProjectRoot, "artifacts", "interaction-checks.json"), JsonSerializer.Serialize(new { root = Paths.DemoRoot, data = Paths.Data, isolatedFixtures = Paths.CheckBase != null, checks, performance, error, note = "Real background WPF windows and file watchers with private temporary fixtures; controller-driven gestures, not physical mouse hold validation." }, new JsonSerializerOptions { WriteIndented = true }));
         }
         return error == null;
     }

@@ -49,6 +49,15 @@ internal sealed class FileOperations : IDisposable
         var steps = new List<UndoStep>(); var completed = new List<ShellChange>();
         try
         {
+            requests = requests.Select(raw =>
+            {
+                if (!_allowed(raw.Source) || (raw.Destination != null && !_allowed(raw.Destination))) throw new IOException("此位置尚未启用，或属于暂不支持的网络、链接目录。");
+                var normalized = raw with { Source = Path.TrimEndingDirectorySeparator(Path.GetFullPath(raw.Source)), Destination = raw.Destination == null ? null : Path.TrimEndingDirectorySeparator(Path.GetFullPath(raw.Destination)) };
+                if (normalized.Action != FileAction.NewFolder && Same(normalized.Source, Path.GetPathRoot(normalized.Source))) throw new IOException("此版本不直接操作整个磁盘，请选择磁盘内的文件或文件夹。");
+                return normalized;
+            }).ToArray();
+            var batch = TryExecuteIndependentBatch(requests, owner, steps);
+            if (batch != null) return batch;
             foreach (var raw in requests)
             {
                 var request = raw;
@@ -112,9 +121,42 @@ internal sealed class FileOperations : IDisposable
         bool Mutates(string path) =>
             ((request.Action is FileAction.Move or FileAction.Rename or FileAction.Recycle) && Related(path, request.Source)) ||
             (expected != null && Related(path, expected));
+        return CaptureRebases(Mutates, current);
+    }
+    private List<ShellChange>? TryExecuteIndependentBatch(IReadOnlyList<ShellRequest> requests, nint owner, List<UndoStep> steps)
+    {
+        if (requests.Count < 2) return null;
+        var action = requests[0].Action;
+        if (action is not (FileAction.Copy or FileAction.Move or FileAction.Recycle) || requests.Any(request => request.Action != action || request.Name != null)) return null;
+        string? parent = Path.GetDirectoryName(requests[0].Source);
+        if (parent == null || requests.Any(request => !Same(Path.GetDirectoryName(request.Source), parent)) || requests.Select(request => Path.GetFullPath(request.Source)).Distinct(StringComparer.OrdinalIgnoreCase).Count() != requests.Count) return null;
+        var destinations = new List<string>();
+        foreach (var request in requests)
+        {
+            if (!_allowed(request.Source) || !Exists(request.Source)) return null;
+            if (action != FileAction.Recycle)
+            {
+                if (request.Destination == null || !_allowed(request.Destination) || !Same(request.Destination, requests[0].Destination)) return null;
+                string expected = Path.Combine(request.Destination, Path.GetFileName(request.Source));
+                if (!_allowed(expected) || Exists(expected) || Same(expected, request.Source) || (Directory.Exists(request.Source) && IsInside(request.Destination, request.Source))) return null;
+                destinations.Add(expected);
+            }
+        }
+        var changedPaths = (action == FileAction.Copy ? destinations : requests.Select(request => request.Source).Concat(destinations)).ToArray();
+        var rebases = CaptureRebases(path => changedPaths.Any(changed => IsInside(path, changed) || IsInside(changed, path)), steps);
+        var changes = ShellInterop.Perform(requests, owner);
+        for (int index = 0; index < changes.Count; index++)
+        {
+            var change = changes[index];
+            steps.Add(new(change, action == FileAction.Recycle ? null : Signature(change.Actual), null, null, index == 0 ? rebases : []));
+        }
+        return changes;
+    }
+    private List<UndoRebase> CaptureRebases(Func<string, bool> mutates, List<UndoStep> current)
+    {
         var result = new List<UndoRebase>();
         foreach (var group in _undo.SelectMany(transaction => transaction).Concat(current)
-            .Where(step => step.Change.Actual != null && step.Signature != null && Mutates(step.Change.Actual))
+            .Where(step => step.Change.Actual != null && step.Signature != null && mutates(step.Change.Actual))
             .GroupBy(step => (Path.GetFullPath(step.Change.Actual!).ToUpperInvariant(), step.Signature)))
         {
             string path = group.First().Change.Actual!;
@@ -223,8 +265,19 @@ internal sealed class FileOperations : IDisposable
         }
         Remove(directory);
     }
-    internal static bool Same(string? first, string? second) => first != null && second != null && string.Equals(Path.GetFullPath(first), Path.GetFullPath(second), StringComparison.OrdinalIgnoreCase);
-    internal static bool IsInside(string path, string root) => Same(path, root) || Path.GetFullPath(path).StartsWith(Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+    internal static bool Same(string? first, string? second)
+    {
+        if (first == null || second == null) return false;
+        if (!Path.IsPathFullyQualified(first) || !Path.IsPathFullyQualified(second)) return string.Equals(first, second, StringComparison.OrdinalIgnoreCase);
+        try { return string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(first)), Path.TrimEndingDirectorySeparator(Path.GetFullPath(second)), StringComparison.OrdinalIgnoreCase); }
+        catch (ArgumentException) { return false; }
+    }
+    internal static bool IsInside(string path, string root)
+    {
+        if (!Path.IsPathFullyQualified(path) || !Path.IsPathFullyQualified(root)) return false;
+        try { return Same(path, root) || Path.GetFullPath(path).StartsWith(Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase); }
+        catch (ArgumentException) { return false; }
+    }
     internal static bool Exists(string path) => File.Exists(path) || Directory.Exists(path);
     internal static bool MatchesSignature(string? path, string? expected) => Signature(path, expected?.StartsWith("content:", StringComparison.Ordinal) == true) == expected;
     internal static string FreeCopyName(string source, string target)

@@ -17,6 +17,23 @@ public static class BranchVisual
 
 internal static class PanelStyles
 {
+    internal static Style Tooltip()
+    {
+        var style = new Style(typeof(ToolTip));
+        style.Setters.Add(new Setter(FrameworkElement.MaxWidthProperty, 360d));
+        style.Setters.Add(new Setter(Control.BackgroundProperty, Palette.Header));
+        style.Setters.Add(new Setter(Control.ForegroundProperty, Palette.Foreground));
+        style.Setters.Add(new Setter(Control.BorderBrushProperty, Palette.Border));
+        var template = new DataTemplate();
+        var text = new FrameworkElementFactory(typeof(TextBlock));
+        text.SetBinding(TextBlock.TextProperty, new Binding("."));
+        text.SetValue(TextBlock.TextWrappingProperty, TextWrapping.Wrap);
+        text.SetValue(FrameworkElement.MaxWidthProperty, 330d);
+        template.VisualTree = text;
+        template.Seal();
+        style.Setters.Add(new Setter(ContentControl.ContentTemplateProperty, template));
+        return style;
+    }
     internal static Style Row(bool grid, double width, int columns)
     {
         var style = new Style(typeof(ListBoxItem));

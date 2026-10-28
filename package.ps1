@@ -16,7 +16,7 @@ if ($Verify) {
     $report = Join-Path $packageDirectory 'artifacts\interaction-checks.json'
     if (-not (Test-Path -LiteralPath $report)) { throw ('便携目录没有生成自己的验证报告；保留在 ' + $packageDirectory) }
     $checkResult = Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
-    if ($checkResult.root -ne (Join-Path $packageDirectory 'test-data\径览测试资料')) { throw '便携目录使用了其他位置的测试资料。' }
+    if (-not $checkResult.isolatedFixtures -or -not $checkResult.root.StartsWith($packageDirectory + [System.IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { throw '便携目录使用了其他位置的测试资料。' }
     Copy-Item -LiteralPath $report -Destination (Join-Path $artifactRoot 'portable-interaction-checks.json') -Force
     if ($checkProcess.ExitCode -ne 0) { throw ('便携目录验证失败；保留在 ' + $packageDirectory) }
     foreach ($name in @('test-data', 'artifacts', 'data')) {

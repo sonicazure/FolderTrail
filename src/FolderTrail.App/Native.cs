@@ -32,9 +32,11 @@ internal static class Native
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] internal static extern nint GetModuleHandle(string? name);
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern nint SendMessageTimeout(nint window, uint message, nint wParam, nint lParam, uint flags, uint timeout, out nint result);
     [DllImport("user32.dll")] private static extern bool ScreenToClient(nint window, ref POINT point);
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(nint window, nint insertAfter, int x, int y, int width, int height, uint flags);
     [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(nint window, int attribute, ref int value, int size);
 
     internal static double Scale => Math.Max(1, GetDpiForSystem() / 96d);
+    internal static void SendToBack(nint window) => SetWindowPos(window, 1, 0, 0, 0, 0, 0x0010 | 0x0001 | 0x0002);
     internal static bool PrimaryButtonDown => (GetAsyncKeyState(GetSystemMetrics(23) == 0 ? 1 : 2) & 0x8000) != 0;
     internal static bool ModifiersDown => (GetAsyncKeyState(0x10) & 0x8000) != 0 || (GetAsyncKeyState(0x11) & 0x8000) != 0 || (GetAsyncKeyState(0x12) & 0x8000) != 0 || (GetAsyncKeyState(0x5B) & 0x8000) != 0 || (GetAsyncKeyState(0x5C) & 0x8000) != 0;
     internal static ScreenPoint Cursor() { GetCursorPos(out var p); return new(p.X, p.Y); }
