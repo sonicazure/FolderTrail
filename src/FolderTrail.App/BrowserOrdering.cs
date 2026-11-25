@@ -14,7 +14,7 @@ internal sealed partial class BrowserController
         var draft = _preferences.Copy(); ManualOrder.ApplyChanges(draft, [change]);
         if (ManualOrder.Same(_preferences.ManualOrders, draft.ManualOrders)) return;
         try { draft.Save(); ApplySavedPreferences(draft); }
-        catch (Exception error) { Paths.Log("Rename order: " + error); Report("文件已改名，但排列顺序暂未能保存"); }
+        catch (Exception error) { Paths.Log("Rename order: " + error); Report(I18n.T("status.renameOrderSaveFailed")); }
     }
     private void ApplySavedPreferences(Preferences draft)
     {
@@ -58,6 +58,6 @@ internal sealed partial class BrowserController
             if (descending != null) draft.SortDescending = descending.Value;
         }
         try { draft.Save(); ApplySavedPreferences(draft); RefreshViews(); }
-        catch (Exception error) { Report("排序设置未能保存：" + error.Message); }
+        catch (Exception error) { Report(I18n.F("status.sortSaveFailed", error.Message)); }
     }
 }

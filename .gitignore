@@ -1,6 +1,8 @@
 .tools/
 app/
 artifacts/
+deliverables/
+archives/
 **/bin/
 **/obj/
 .vs/

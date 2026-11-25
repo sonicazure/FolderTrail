@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -16,221 +17,742 @@ namespace FolderTrail;
 internal sealed class LauncherWindow : Window
 {
     private readonly BrowserController _controller;
+    private readonly Action _exit;
+    private readonly bool _checkMode;
+    private readonly BitmapFrame _brandIcon;
     private Preferences _preferences;
-    private readonly TextBox _hover = new(), _hold = new();
-    private readonly ComboBox _view = new(), _theme = new();
-    private readonly CheckBox _gestures = new() { Content = "启用" }, _animations = new() { Content = "启用" }, _desktop = new() { Content = "启用" };
-    private readonly Button _save = new() { Content = "保存设置", MinWidth = 128 };
-    private readonly Button _quit;
-    private readonly TextBlock _mode = new(), _dirtyHint = new(), _validation = new(), _status = new();
-    private readonly ScrollViewer _scroll;
+
+    private readonly ComboBox _view = new(), _theme = new(), _language = new(), _gestureStyle = new(), _gestureTone = new(), _desktopTrigger = new();
+    private readonly GestureVisualCanvas _gesturePreview;
+    private readonly CheckBox _animations = new(), _startMinimized = new(), _autoStart = new();
+    private readonly CheckBox _gestures = new(), _globalRecall = new();
+    private readonly Slider _hoverSlider = new() { Minimum = 100, Maximum = 1500, TickFrequency = 50, IsSnapToTickEnabled = true, SmallChange = 50, LargeChange = 100 };
+    private readonly Slider _autoHideSlider = new() { Minimum = 0, Maximum = 28, TickFrequency = 1, IsSnapToTickEnabled = true, SmallChange = 1, LargeChange = 2 };
+    private readonly Slider _holdSlider = new() { Minimum = 120, Maximum = 1200, TickFrequency = 20, IsSnapToTickEnabled = true, SmallChange = 20, LargeChange = 100 };
+    private readonly Slider _pinnedPreviewSlider = new() { Minimum = 0, Maximum = 10, TickFrequency = 1, IsSnapToTickEnabled = true, SmallChange = 1, LargeChange = 2 };
+    private readonly TextBlock _hoverValue = new(), _autoHideValue = new(), _holdValue = new(), _pinnedPreviewValue = new();
+
+    private RadioButton[] _tabs = [];
+    private UIElement[] _pages = [];
+    private int _currentTab;
+    private bool _gestureActive;
+    private ScrollViewer _scroll = null!;
+    private readonly System.Windows.Shapes.Ellipse _statusDot = new() { Width = 7, Height = 7, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 7, 0) };
+    private readonly TextBlock _modeText = new();
+    private readonly TextBlock _status = new();
+    private Button _defaultsButton = null!;
+    private Button _quitButton = null!;
+    private readonly DispatcherTimer _saveDebounce = new() { Interval = TimeSpan.FromMilliseconds(220) };
     private bool _filling;
 
-    internal LauncherWindow(BrowserController controller, Preferences preferences, Action exit)
+    internal LauncherWindow(BrowserController controller, Preferences preferences, Action exit, bool checkMode = false)
     {
-        _controller = controller; _preferences = preferences;
+        _controller = controller;
+        _exit = exit;
+        _preferences = preferences;
+        _checkMode = checkMode;
+        _gesturePreview = new GestureVisualCanvas(preferences.GestureStyle, preferences.GestureTone, demoMode: !checkMode, showFolderEmblem: true)
+        {
+            Width = 148,
+            Height = 122
+        };
+        _gesturePreview.SetAnchorRadius(24);
+        if (checkMode)
+        {
+            // Render a crisp mid-pull frame during automated visual snapshot exports.
+            _gesturePreview.SetUnifiedTarget(34, 0, 0.90, 0, FolderTrail.Core.ExpandDirection.Right, snap: true);
+        }
         _controller.PreferencesChanged += OnPreferencesChanged;
-        Closed += (_, _) => _controller.PreferencesChanged -= OnPreferencesChanged;
-        Title = "径览 · 设置与测试";
+        _controller.StatusChanged += OnStatus;
+        _controller.GestureActivityChanged += OnGestureActivityChanged;
+
         var iconUri = new Uri("pack://application:,,,/Assets/FolderTrail.ico");
         Icon = BitmapFrame.Create(iconUri);
-        var brand = BitmapDecoder.Create(iconUri, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad).Frames.OrderByDescending(frame => frame.PixelWidth).First();
-        var work = Native.WorkArea(Native.Cursor());
-        Width = Math.Min(640, work.Width / Native.Scale - 32); Height = Math.Min(820, work.Height / Native.Scale - 40);
-        MinWidth = Math.Min(560, Width); MinHeight = Math.Min(560, Height);
+        _brandIcon = BitmapDecoder.Create(iconUri, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad).Frames.OrderByDescending(frame => frame.PixelWidth).First();
+        var cursor = Native.Cursor();
+        var work = Native.WorkArea(cursor);
+        double scale = Native.ScaleForPoint(cursor);
+        Width = Math.Min(592, work.Width / scale - 32);
+        Height = Math.Min(696, work.Height / scale - 40);
+        MinWidth = Math.Min(520, Width);
+        MinHeight = Math.Min(520, Height);
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        Background = Palette.Canvas; Foreground = Palette.Foreground;
-        FontFamily = new FontFamily("Segoe UI, Microsoft YaHei UI"); FontSize = 13;
-        UseLayoutRounding = true; SnapsToDevicePixels = true;
+        Background = Palette.Canvas;
+        Foreground = Palette.Foreground;
+        FontFamily = Typography.Ui;
+        FontSize = 13;
+        Typography.Apply(this);
+        UseLayoutRounding = true;
+        SnapsToDevicePixels = true;
         LauncherStyles.Apply(this);
 
-        var root = new Grid(); Content = root;
-        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        root.RowDefinitions.Add(new RowDefinition());
-        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        BuildVisualTree();
 
-        var header = new StackPanel { Margin = new Thickness(24, 23, 24, 16) };
-        var brandRow = new DockPanel();
-        var badge = new Border { Background = Palette.Header, BorderBrush = Palette.Border, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(12), Padding = new Thickness(10, 5, 10, 5), VerticalAlignment = VerticalAlignment.Center, Child = _mode };
-        _mode.FontSize = 11; _mode.Foreground = Palette.Foreground;
-        DockPanel.SetDock(badge, Dock.Right); brandRow.Children.Add(badge);
-        var logo = new Border { Background = Palette.Header, CornerRadius = new CornerRadius(12), Width = 46, Height = 46, Padding = new Thickness(7), Child = new Image { Source = brand } };
-        RenderOptions.SetBitmapScalingMode(logo, BitmapScalingMode.HighQuality);
-        DockPanel.SetDock(logo, Dock.Left); brandRow.Children.Add(logo);
-        var name = new StackPanel { Margin = new Thickness(12, 0, 12, 0) };
-        name.Children.Add(new TextBlock { Text = "径览", FontSize = 25, FontWeight = FontWeights.SemiBold });
-        name.Children.Add(new TextBlock { Text = "FolderTrail · " + Program.Version + " 试用版", FontSize = 11, Foreground = Palette.Muted, Margin = new Thickness(0, 1, 0, 0) });
-        brandRow.Children.Add(name); header.Children.Add(brandRow);
-        header.Children.Add(Text("悬停展开，沿着目录继续浏览。", 13, true, new Thickness(0, 13, 0, 0)));
-        root.Children.Add(header);
+        // Bind instant-apply events once on the persistent controls.
+        Fill(preferences);
+        UpdateStatusBadge();
+        SetStatus(I18n.T("settings.status.ready"));
 
-        var body = new StackPanel { Margin = new Thickness(24, 0, 20, 8) };
-        _scroll = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Padding = new Thickness(0, 0, 4, 0) };
-        Grid.SetRow(_scroll, 1); root.Children.Add(_scroll);
+        _view.SelectionChanged += (_, _) => CommitPreferenceChange();
+        _theme.SelectionChanged += (_, _) => CommitPreferenceChange();
+        _language.SelectionChanged += (_, _) => CommitPreferenceChange();
+        _gestureStyle.SelectionChanged += (_, _) => { SyncGesturePreview(); CommitPreferenceChange(); };
+        _gestureTone.SelectionChanged += (_, _) => { SyncGesturePreview(); CommitPreferenceChange(); };
+        _desktopTrigger.SelectionChanged += (_, _) => CommitPreferenceChange();
 
-        var start = Card(body, "开始浏览", "先用独立测试资料确认手感，再接入日常桌面。");
-        var startButtons = new Grid { Margin = new Thickness(0, 4, 0, 10) };
-        startButtons.ColumnDefinitions.Add(new ColumnDefinition()); startButtons.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) }); startButtons.ColumnDefinitions.Add(new ColumnDefinition());
-        var open = ActionButton("打开测试目录", controller.OpenFromLauncher, true);
-        open.ToolTip = "首次打开第一层；暂时隐藏后，可恢复此前的层级和位置。";
-        var demo = new Button { Content = "四层展开演示", ToolTip = "逐层展开示例目录，观察不同方向的级联。" };
-        demo.Click += async (_, _) =>
+        foreach (var toggle in new[] { _animations, _startMinimized, _gestures, _globalRecall })
         {
-            if (controller.InteractionPaused) { SetStatus("请先完成当前操作，再预览层级。"); return; }
-            demo.IsEnabled = false;
-            try { await controller.DemonstrateAsync(); }
-            catch (Exception error) { SetStatus("示例未能展开：" + error.Message, true); }
-            finally { demo.IsEnabled = true; }
+            toggle.Checked += (_, _) => CommitPreferenceChange();
+            toggle.Unchecked += (_, _) => CommitPreferenceChange();
+        }
+
+        _autoStart.Checked += (_, _) => ApplyAutoStart(true);
+        _autoStart.Unchecked += (_, _) => ApplyAutoStart(false);
+
+        _saveDebounce.Tick += (_, _) => { _saveDebounce.Stop(); CommitPreferenceChange(); };
+        _hoverSlider.ValueChanged += (_, _) =>
+        {
+            _hoverValue.Text = $"{(int)Math.Round(_hoverSlider.Value)} ms";
+            if (!_filling) { _saveDebounce.Stop(); _saveDebounce.Start(); }
         };
-        startButtons.Children.Add(open); Grid.SetColumn(demo, 2); startButtons.Children.Add(demo); start.Children.Add(startButtons);
-        var secondary = new WrapPanel { Margin = new Thickness(-3, 0, -3, 0) };
-        var shortcut = ActionButton("创建桌面测试入口", () => { string path = Demo.CreateShortcut(); SetStatus("已创建“" + Path.GetFileNameWithoutExtension(path) + "”，可在桌面悬停试用。"); });
-        shortcut.ToolTip = "仅创建本软件的测试快捷方式；保留桌面上已有的其他入口。";
-        var close = ActionButton("关闭整组", controller.Dismiss); close.ToolTip = "关闭当前目录链，清空本组撤销记录；下次从第一层开始。";
-        foreach (var button in new[] { shortcut, close }) { button.Margin = new Thickness(3, 0, 3, 0); button.Padding = new Thickness(11, 6, 11, 6); button.MinHeight = 34; secondary.Children.Add(button); }
-        start.Children.Add(secondary);
+        _autoHideSlider.ValueChanged += (_, _) =>
+        {
+            int ms = AutoHideFromStep((int)Math.Round(_autoHideSlider.Value));
+            _autoHideValue.Text = ms <= 0 ? I18n.T("settings.autoHide.off") : $"{ms} ms";
+            if (!_filling) { _saveDebounce.Stop(); _saveDebounce.Start(); }
+        };
+        _holdSlider.ValueChanged += (_, _) =>
+        {
+            _holdValue.Text = $"{(int)Math.Round(_holdSlider.Value)} ms";
+            if (!_filling) { _saveDebounce.Stop(); _saveDebounce.Start(); }
+        };
+        _pinnedPreviewSlider.ValueChanged += (_, _) =>
+        {
+            int limit = (int)Math.Round(_pinnedPreviewSlider.Value);
+            _pinnedPreviewValue.Text = limit <= 0 ? I18n.T("settings.pinnedPreview.off") : I18n.F("settings.pinnedPreview.count", limit);
+            if (!_filling) { _saveDebounce.Stop(); _saveDebounce.Start(); }
+        };
 
-        var appearance = Card(body, "浏览偏好", "列表便于识别文件名，网格便于快速扫视图标。");
-        _view.ItemsSource = new[] { "列表", "图标网格（4列）" };
-        _theme.ItemsSource = new[] { "跟随系统", "浅色", "深色" };
-        Row(appearance, "显示方式", "切换显示方式会收起当前目录面板。", _view, "显示方式");
-        Row(appearance, "面板主题", "主题变化会保留当前目录位置。", _theme, "面板主题");
-        Row(appearance, "逐层展开动画", "保留从来源条目展开的短暂过渡。", _animations, "逐层展开动画", true);
-
-        var interaction = Card(body, "触发与方向", "悬停负责进入目录，长按负责指定展开方向。");
-        Row(interaction, "悬停时间", "停留多久后展开，默认 500 毫秒。", Timing(_hover), "悬停时间（毫秒）");
-        Row(interaction, "长按定向展开", "启用后，悬停功能仍然可用。", _gestures, "长按定向展开");
-        Row(interaction, "长按时间", "默认 400 毫秒。出现箭头后拖动改向。", Timing(_hold), "长按时间（毫秒）", true);
-        AutomationProperties.SetName(_hover, "悬停时间（毫秒）"); AutomationProperties.SetName(_hold, "长按时间（毫秒）");
-
-        var desktop = Card(body, "桌面接入", "按需开启，随时可以关闭。");
-        Row(desktop, "响应桌面文件夹", "关闭时仅访问专用测试资料；开启后支持普通本地文件夹及文件夹快捷方式。", _desktop, "桌面文件夹接入", true);
-        desktop.Children.Add(Text("不会自动整理桌面，也不会开机自启。", 11, true, new Thickness(0, 10, 0, 0)));
-
-        var tips = new StackPanel { Margin = new Thickness(5, 1, 5, 7) };
-        tips.Children.Add(Text("双击打开文件 · Ctrl / Shift 多选 · F2 重命名 · Ctrl+Z 撤销", 11, true));
-        tips.Children.Add(Text("打开文件后暂时隐藏可恢复原路径；Esc 或点击面板外关闭整组，会清空撤销记录。", 11, true, new Thickness(0, 5, 0, 0)));
-        body.Children.Add(tips);
-
-        var footer = new StackPanel { Margin = new Thickness(24, 12, 24, 12) };
-        _validation.Foreground = Palette.Error; _validation.TextWrapping = TextWrapping.Wrap; _validation.Visibility = Visibility.Collapsed; _validation.Margin = new Thickness(0, 0, 0, 8);
-        footer.Children.Add(_validation);
-        var footerButtons = new DockPanel();
-        var quit = _quit = ActionButton("退出径览", exit); quit.Padding = new Thickness(13, 7, 13, 7); quit.ToolTip = "退出后即可更新或删除整个独立程序文件夹。";
-        DockPanel.SetDock(quit, Dock.Right); footerButtons.Children.Add(quit);
-        _save.Style = (Style)Resources["FT.PrimaryButton"]; _save.Margin = new Thickness(0, 0, 8, 0); _save.Click += (_, _) => SaveDraft();
-        DockPanel.SetDock(_save, Dock.Left); footerButtons.Children.Add(_save);
-        var defaults = ActionButton("还原默认", () => { Fill(new Preferences()); MarkChanges(); SetStatus(_save.IsEnabled ? "默认值已填入，保存后生效。" : "当前已是默认设置。"); });
-        defaults.Padding = new Thickness(11, 7, 11, 7); defaults.HorizontalAlignment = HorizontalAlignment.Left;
-        footerButtons.Children.Add(defaults); footer.Children.Add(footerButtons);
-        _dirtyHint.FontSize = 11; _dirtyHint.Foreground = Palette.Muted; _dirtyHint.Margin = new Thickness(0, 8, 0, 0); footer.Children.Add(_dirtyHint);
-        Grid.SetRow(footer, 2); root.Children.Add(footer);
-
-        _status.FontSize = 11.5; _status.TextWrapping = TextWrapping.Wrap; _status.Foreground = Palette.Muted; _status.MaxHeight = 40;
-        var statusBar = new Border { Background = Palette.Header, BorderBrush = Palette.Border, BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(24, 9, 24, 9), Child = _status };
-        Grid.SetRow(statusBar, 3); root.Children.Add(statusBar);
-
-        Fill(preferences); UpdateMode(); MarkChanges(); SetStatus("就绪。关闭本窗口后，可从托盘再次打开设置。");
-        _hover.TextChanged += (_, _) => MarkChanges(); _hold.TextChanged += (_, _) => MarkChanges();
-        _view.SelectionChanged += (_, _) => MarkChanges(); _theme.SelectionChanged += (_, _) => MarkChanges();
-        foreach (var check in new[] { _gestures, _animations, _desktop }) { check.Checked += (_, _) => MarkChanges(); check.Unchecked += (_, _) => MarkChanges(); }
-        PreviewKeyDown += (_, args) => { if (args.Key == Key.S && Keyboard.Modifiers.HasFlag(ModifierKeys.Control)) { args.Handled = true; if (_save.IsEnabled) SaveDraft(); } };
-        controller.StatusChanged += OnStatus;
         SourceInitialized += (_, _) => Native.DarkTitle(new WindowInteropHelper(this).Handle, Palette.Dark);
         Palette.Changed += ThemeChanged;
-        Closed += (_, _) => { Palette.Changed -= ThemeChanged; controller.StatusChanged -= OnStatus; };
-        Closing += (_, args) => { if (!Application.Current.Dispatcher.HasShutdownStarted) { args.Cancel = true; Hide(); } };
+        I18n.Changed += OnLanguageChanged;
+        IsVisibleChanged += (_, _) => UpdatePreviewLoopState();
+        StateChanged += (_, _) => UpdatePreviewLoopState();
+        Closed += (_, _) =>
+        {
+            _gesturePreview.StopLoop();
+            _saveDebounce.Stop();
+            Palette.Changed -= ThemeChanged;
+            I18n.Changed -= OnLanguageChanged;
+            _controller.StatusChanged -= OnStatus;
+            _controller.PreferencesChanged -= OnPreferencesChanged;
+            _controller.GestureActivityChanged -= OnGestureActivityChanged;
+        };
+        Closing += (_, args) =>
+        {
+            if (!Application.Current.Dispatcher.HasShutdownStarted)
+            {
+                MarkFirstRunCompleted();
+                args.Cancel = true;
+                Hide();
+            }
+        };
     }
 
-    private static TextBlock Text(string value, double size, bool muted = false, Thickness margin = default) => new() { Text = value, FontSize = size, Foreground = muted ? Palette.Muted : Palette.Foreground, TextWrapping = TextWrapping.Wrap, LineHeight = size + 6, Margin = margin };
-    private static StackPanel Card(Panel parent, string title, string description)
+    private void BuildVisualTree()
+    {
+        bool wasFilling = _filling;
+        _filling = true;
+        try
+        {
+            DetachReusableControls();
+            Title = I18n.T("app.settingsTitle");
+
+            var root = new Grid { Background = Palette.Canvas };
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Brand header
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Nav bar
+            root.RowDefinitions.Add(new RowDefinition());                           // Scrollable tab page
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Minimal footer
+
+            // 1. Refined serif brand header
+            var header = new Border
+            {
+                Padding = new Thickness(26, 22, 26, 14),
+                Background = Palette.Canvas
+            };
+            var brandRow = new DockPanel();
+
+            var badgeContent = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            badgeContent.Children.Add(_statusDot);
+            _modeText.FontSize = 11;
+            _modeText.Foreground = Palette.Foreground;
+            badgeContent.Children.Add(_modeText);
+            var badge = new Border
+            {
+                Background = Palette.Header,
+                BorderBrush = Palette.Border,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(12),
+                Padding = new Thickness(11, 5, 11, 5),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = badgeContent
+            };
+            DockPanel.SetDock(badge, Dock.Right);
+            brandRow.Children.Add(badge);
+
+            var logo = new Border
+            {
+                Background = Palette.Header,
+                BorderBrush = Palette.Border,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(11),
+                Width = 44,
+                Height = 44,
+                Padding = new Thickness(7),
+                Child = new Image { Source = _brandIcon }
+            };
+            RenderOptions.SetBitmapScalingMode(logo, BitmapScalingMode.HighQuality);
+            DockPanel.SetDock(logo, Dock.Left);
+            brandRow.Children.Add(logo);
+
+            var titleBlock = new StackPanel { Margin = new Thickness(13, -1, 12, 0), VerticalAlignment = VerticalAlignment.Center };
+            var titleLine = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Bottom };
+            titleLine.Children.Add(new TextBlock
+            {
+                Text = I18n.T("app.brandTitle"),
+                FontFamily = I18n.IsChinese ? Typography.BrandSerif : Typography.Ui,
+                FontSize = I18n.IsChinese ? 26 : 22,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = Palette.Foreground
+            });
+            titleLine.Children.Add(new TextBlock
+            {
+                Text = I18n.F("app.brandSubtitle", Program.Version),
+                FontSize = 11,
+                Foreground = Palette.Muted,
+                VerticalAlignment = VerticalAlignment.Bottom,
+                Margin = new Thickness(9, 0, 0, 4)
+            });
+            titleBlock.Children.Add(titleLine);
+            titleBlock.Children.Add(new TextBlock
+            {
+                Text = I18n.T("app.tagline"),
+                FontSize = 11.5,
+                Foreground = Palette.Muted,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                Margin = new Thickness(0, 2, 0, 0)
+            });
+            brandRow.Children.Add(titleBlock);
+            header.Child = brandRow;
+            root.Children.Add(header);
+
+            // 2. Three-segment navigation bar
+            var navBorder = new Border
+            {
+                BorderBrush = Palette.Border,
+                BorderThickness = new Thickness(0, 0, 0, 1),
+                Padding = new Thickness(26, 0, 26, 0),
+                Background = Palette.Canvas
+            };
+            var navPanel = new StackPanel { Orientation = Orientation.Horizontal };
+            var navStyle = (Style)Resources["FT.NavTab"];
+            _tabs =
+            [
+                new RadioButton { Content = I18n.T("settings.tab.general"), GroupName = "FT.Nav", Style = navStyle, IsChecked = _currentTab == 0 },
+                new RadioButton { Content = I18n.T("settings.tab.interaction"), GroupName = "FT.Nav", Style = navStyle, Margin = new Thickness(10, 0, 0, 0), IsChecked = _currentTab == 1 },
+                new RadioButton { Content = I18n.T("settings.tab.shortcuts"), GroupName = "FT.Nav", Style = navStyle, Margin = new Thickness(10, 0, 0, 0), IsChecked = _currentTab == 2 }
+            ];
+            foreach (var tab in _tabs) navPanel.Children.Add(tab);
+            navBorder.Child = navPanel;
+            Grid.SetRow(navBorder, 1);
+            root.Children.Add(navBorder);
+
+            // 3. Tab pages inside one clean ScrollViewer
+            _pages =
+            [
+                BuildGeneralPage(),
+                BuildInteractionPage(),
+                BuildShortcutsPage()
+            ];
+            var pageContainer = new Grid { Margin = new Thickness(26, 18, 22, 16) };
+            for (int i = 0; i < _pages.Length; i++)
+            {
+                _pages[i].Visibility = i == _currentTab ? Visibility.Visible : Visibility.Collapsed;
+                pageContainer.Children.Add(_pages[i]);
+                int tabIndex = i;
+                _tabs[i].Checked += (_, _) => ShowTabPage(tabIndex);
+            }
+
+            _scroll = new ScrollViewer
+            {
+                Content = pageContainer,
+                Background = Palette.Canvas,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                Padding = new Thickness(0, 0, 4, 0)
+            };
+            _scroll.Resources.Add(typeof(ScrollBar), PanelStyles.Scrollbar());
+            Grid.SetRow(_scroll, 2);
+            root.Children.Add(_scroll);
+
+            // 4. Minimal footer: instant-save status on left, Restore Defaults & Quit on right
+            var footerBorder = new Border
+            {
+                Background = Palette.Header,
+                BorderBrush = Palette.Border,
+                BorderThickness = new Thickness(0, 1, 0, 0),
+                Padding = new Thickness(26, 11, 26, 11)
+            };
+            var footerDock = new DockPanel();
+
+            var footerActions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            _defaultsButton = new Button { Content = I18n.T("settings.footer.defaults"), MinWidth = 76, Padding = new Thickness(12, 6, 12, 6), Margin = new Thickness(0, 0, 8, 0) };
+            _defaultsButton.Click += (_, _) => RestoreDefaults();
+            _quitButton = new Button { Content = I18n.T("settings.footer.quit"), MinWidth = 76, Padding = new Thickness(13, 6, 13, 6) };
+            _quitButton.Click += (_, _) => _exit();
+            footerActions.Children.Add(_defaultsButton);
+            footerActions.Children.Add(_quitButton);
+            DockPanel.SetDock(footerActions, Dock.Right);
+            footerDock.Children.Add(footerActions);
+
+            _status.FontSize = 11.5;
+            _status.Foreground = Palette.Muted;
+            _status.VerticalAlignment = VerticalAlignment.Center;
+            _status.TextTrimming = TextTrimming.CharacterEllipsis;
+            _status.Margin = new Thickness(0, 0, 14, 0);
+            footerDock.Children.Add(_status);
+            footerBorder.Child = footerDock;
+            Grid.SetRow(footerBorder, 3);
+            root.Children.Add(footerBorder);
+
+            Content = root;
+        }
+        finally
+        {
+            _filling = wasFilling;
+        }
+    }
+
+    private void DetachReusableControls()
+    {
+        FrameworkElement[] reused =
+        [
+            _view, _theme, _language, _gestureStyle, _gestureTone, _desktopTrigger, _gesturePreview,
+            _animations, _startMinimized, _autoStart, _gestures, _globalRecall,
+            _hoverSlider, _autoHideSlider, _holdSlider, _pinnedPreviewSlider,
+            _hoverValue, _autoHideValue, _holdValue, _pinnedPreviewValue,
+            _statusDot, _modeText, _status
+        ];
+        foreach (var element in reused)
+        {
+            switch (element.Parent)
+            {
+                case Panel panel:
+                    panel.Children.Remove(element);
+                    break;
+                case Decorator decorator:
+                    decorator.Child = null;
+                    break;
+                case ContentControl content:
+                    content.Content = null;
+                    break;
+            }
+        }
+    }
+
+    private void OnLanguageChanged()
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(OnLanguageChanged);
+            return;
+        }
+        BuildVisualTree();
+        Fill(_preferences);
+        UpdateStatusBadge();
+        SetStatus(I18n.T("settings.status.saved"));
+        UpdatePreviewLoopState();
+    }
+
+    private StackPanel BuildGeneralPage()
+    {
+        var page = new StackPanel();
+
+        var appearance = Card(page, I18n.T("settings.card.appearance"));
+        _view.ItemsSource = new[] { I18n.T("settings.view.list"), I18n.T("settings.view.grid") };
+        _theme.ItemsSource = new[] { I18n.T("settings.theme.system"), I18n.T("settings.theme.light"), I18n.T("settings.theme.dark") };
+        _language.ItemsSource = I18n.BuildLanguageChoices();
+        SettingRow(appearance, I18n.T("settings.view.title"), I18n.T("settings.view.desc"), _view, I18n.T("settings.view.title"), 186);
+        SettingRow(appearance, I18n.T("settings.theme.title"), I18n.T("settings.theme.desc"), _theme, I18n.T("settings.theme.title"), 186);
+        SettingRow(appearance, I18n.T("settings.language.title"), I18n.T("settings.language.desc"), _language, I18n.T("settings.language.title"), 186);
+        SettingRow(appearance, I18n.T("settings.animations.title"), I18n.T("settings.animations.desc"), _animations, I18n.T("settings.animations.title"), 50, last: true);
+
+        var background = Card(page, I18n.T("settings.card.desktop"), last: true);
+        SettingRow(background, I18n.T("settings.startMinimized.title"), I18n.T("settings.startMinimized.desc"), _startMinimized, I18n.T("settings.startMinimized.title"), 50);
+        SettingRow(background, I18n.T("settings.autoStart.title"), I18n.T("settings.autoStart.desc"), _autoStart, I18n.T("settings.autoStart.title"), 50, last: true);
+        return page;
+    }
+
+    private StackPanel BuildInteractionPage()
+    {
+        var page = new StackPanel();
+
+        var skin = Card(page, I18n.T("settings.card.skin"));
+        _gestureStyle.ItemsSource = GestureSkins.StyleLabels();
+        _gestureTone.ItemsSource = GestureSkins.ToneLabels();
+        var skinLayout = new Grid();
+        skinLayout.ColumnDefinitions.Add(new ColumnDefinition());
+        skinLayout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(16) });
+        skinLayout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(154) });
+
+        var skinControls = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        SettingRow(skinControls, I18n.T("settings.gestureStyle.title"), I18n.T("settings.gestureStyle.desc"), _gestureStyle, I18n.T("settings.gestureStyle.title"), 142);
+        SettingRow(skinControls, I18n.T("settings.gestureTone.title"), I18n.T("settings.gestureTone.desc"), _gestureTone, I18n.T("settings.gestureTone.title"), 142, last: true);
+        skinLayout.Children.Add(skinControls);
+
+        var previewStage = new Border
+        {
+            Background = Palette.Canvas,
+            BorderBrush = Palette.Border,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(9),
+            Padding = new Thickness(2),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = _gesturePreview
+        };
+        Grid.SetColumn(previewStage, 2);
+        skinLayout.Children.Add(previewStage);
+        skin.Children.Add(skinLayout);
+
+        var trigger = Card(page, I18n.T("settings.card.trigger"));
+        _desktopTrigger.ItemsSource = new[]
+        {
+            I18n.T("settings.desktopTrigger.right"),
+            I18n.T("settings.desktopTrigger.middle"),
+            I18n.T("settings.desktopTrigger.both")
+        };
+        SettingRow(trigger, I18n.T("settings.desktopTrigger.title"), I18n.T("settings.desktopTrigger.desc"), _desktopTrigger, I18n.T("settings.desktopTrigger.title"), 196);
+        SettingRow(trigger, I18n.T("settings.hover.title"), I18n.T("settings.hover.desc"), SliderRow(_hoverSlider, _hoverValue, I18n.T("settings.hover.title")), I18n.T("settings.hover.title"), 200);
+        SettingRow(trigger, I18n.T("settings.autoHide.title"), I18n.T("settings.autoHide.desc"), SliderRow(_autoHideSlider, _autoHideValue, I18n.T("settings.autoHide.title")), I18n.T("settings.autoHide.title"), 200);
+        SettingRow(trigger, I18n.T("settings.panelGesture.title"), I18n.T("settings.panelGesture.desc"), _gestures, I18n.T("settings.panelGesture.title"), 50);
+        SettingRow(trigger, I18n.T("settings.hold.title"), I18n.T("settings.hold.desc"), SliderRow(_holdSlider, _holdValue, I18n.T("settings.hold.title")), I18n.T("settings.hold.title"), 200, last: true);
+
+        var preview = Card(page, I18n.T("settings.card.preview"));
+        SettingRow(preview, I18n.T("settings.pinnedPreview.title"), I18n.T("settings.pinnedPreview.desc"), SliderRow(_pinnedPreviewSlider, _pinnedPreviewValue, I18n.T("settings.pinnedPreview.title")), I18n.T("settings.pinnedPreview.title"), 200, last: true);
+
+        var recall = Card(page, I18n.T("settings.card.recall"), last: true);
+        SettingRow(recall, I18n.T("settings.globalRecall.title"), I18n.T("settings.globalRecall.desc"), _globalRecall, I18n.T("settings.globalRecall.title"), 50, last: true);
+
+        return page;
+    }
+
+    private StackPanel BuildShortcutsPage()
+    {
+        var page = new StackPanel();
+
+        var browse = Card(page, I18n.T("shortcuts.card.browse"));
+        ShortcutRow(browse, I18n.T("shortcuts.key.backspace"), I18n.T("shortcuts.desc.backspace"));
+        ShortcutRow(browse, I18n.T("shortcuts.key.quickPreview"), I18n.T("shortcuts.desc.quickPreview"));
+        ShortcutRow(browse, I18n.T("shortcuts.key.typeFilter"), I18n.T("shortcuts.desc.typeFilter"));
+        ShortcutRow(browse, I18n.T("shortcuts.key.pin"), I18n.T("shortcuts.desc.pin"));
+        ShortcutRow(browse, I18n.T("shortcuts.key.recall"), I18n.T("shortcuts.desc.recall"), last: true);
+
+        var dir = Card(page, I18n.T("shortcuts.card.direction"));
+        ShortcutRow(dir, I18n.T("shortcuts.key.desktopDrag"), I18n.T("shortcuts.desc.desktopDrag"));
+        ShortcutRow(dir, I18n.T("shortcuts.key.dragHeader"), I18n.T("shortcuts.desc.dragHeader"));
+        ShortcutRow(dir, I18n.T("shortcuts.key.altArrow"), I18n.T("shortcuts.desc.altArrow"), last: true);
+
+        var files = Card(page, I18n.T("shortcuts.card.files"), last: true);
+        ShortcutRow(files, I18n.T("shortcuts.key.open"), I18n.T("shortcuts.desc.open"));
+        ShortcutRow(files, I18n.T("shortcuts.key.rename"), I18n.T("shortcuts.desc.rename"));
+        ShortcutRow(files, I18n.T("shortcuts.key.deleteUndo"), I18n.T("shortcuts.desc.deleteUndo"));
+        ShortcutRow(files, I18n.T("shortcuts.key.esc"), I18n.T("shortcuts.desc.esc"), last: true);
+
+        return page;
+    }
+
+    private static StackPanel Card(Panel parent, string title, bool last = false)
     {
         var content = new StackPanel();
-        content.Children.Add(new TextBlock { Text = title, FontSize = 15, FontWeight = FontWeights.SemiBold });
-        content.Children.Add(Text(description, 11.5, true, new Thickness(0, 5, 0, 15)));
-        parent.Children.Add(new Border { Child = content, Background = Palette.Background, BorderBrush = Palette.Border, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10), Padding = new Thickness(19, 17, 19, 17), Margin = new Thickness(0, 0, 0, 12) });
+        content.Children.Add(new TextBlock
+        {
+            Text = title,
+            FontSize = 13.5,
+            FontWeight = Typography.HeadingWeight,
+            Foreground = Palette.Foreground,
+            Margin = new Thickness(0, 0, 0, 14)
+        });
+        parent.Children.Add(new Border
+        {
+            Child = content,
+            Background = Palette.Background,
+            BorderBrush = Palette.Border,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(18, 15, 18, 15),
+            Margin = new Thickness(0, 0, 0, last ? 0 : 12)
+        });
         return content;
     }
-    private static void Row(Panel parent, string title, string description, FrameworkElement control, string accessibleName, bool last = false)
+
+    private static void SettingRow(Panel parent, string title, string description, FrameworkElement control, string accessibleName, double controlWidth, bool last = false)
     {
-        var row = new Grid { Margin = new Thickness(0, 0, 0, last ? 0 : 16) };
-        row.ColumnDefinitions.Add(new ColumnDefinition()); row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(20) }); row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(180) });
+        var row = new Grid { Margin = new Thickness(0, 0, 0, last ? 0 : 14) };
+        row.ColumnDefinitions.Add(new ColumnDefinition());
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(16) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(controlWidth) });
+
         var label = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        label.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.Medium, TextWrapping = TextWrapping.Wrap });
-        label.Children.Add(Text(description, 11, true, new Thickness(0, 4, 0, 0))); row.Children.Add(label);
-        control.VerticalAlignment = VerticalAlignment.Center; control.HorizontalAlignment = HorizontalAlignment.Stretch;
-        AutomationProperties.SetName(control, accessibleName); Grid.SetColumn(control, 2); row.Children.Add(control); parent.Children.Add(row);
+        label.Children.Add(new TextBlock { Text = title, FontSize = 13, FontWeight = Typography.HeadingWeight, Foreground = Palette.Foreground, TextWrapping = TextWrapping.Wrap });
+        label.Children.Add(new TextBlock { Text = description, FontSize = 11, Foreground = Palette.Muted, TextWrapping = TextWrapping.Wrap, LineHeight = 16.5, Margin = new Thickness(0, 3, 0, 0) });
+        row.Children.Add(label);
+
+        control.VerticalAlignment = VerticalAlignment.Center;
+        control.HorizontalAlignment = control is CheckBox ? HorizontalAlignment.Right : HorizontalAlignment.Stretch;
+        AutomationProperties.SetName(control, accessibleName);
+        Grid.SetColumn(control, 2);
+        row.Children.Add(control);
+        parent.Children.Add(row);
     }
-    private static FrameworkElement Timing(TextBox input)
+
+    private static FrameworkElement SliderRow(Slider slider, TextBlock readout, string name)
     {
-        var row = new Grid(); row.ColumnDefinitions.Add(new ColumnDefinition()); row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        row.Children.Add(input); var unit = Text("毫秒", 11.5, true, new Thickness(9, 0, 0, 0)); unit.VerticalAlignment = VerticalAlignment.Center; Grid.SetColumn(unit, 1); row.Children.Add(unit); return row;
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition());
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(68) });
+        AutomationProperties.SetName(slider, name);
+        slider.VerticalAlignment = VerticalAlignment.Center;
+        readout.FontFamily = Typography.Mono;
+        readout.FontSize = 11.5;
+        readout.Foreground = Palette.Muted;
+        readout.HorizontalAlignment = HorizontalAlignment.Right;
+        readout.VerticalAlignment = VerticalAlignment.Center;
+        grid.Children.Add(slider);
+        Grid.SetColumn(readout, 1);
+        grid.Children.Add(readout);
+        return grid;
     }
-    private Button ActionButton(string label, Action action, bool primary = false)
+
+    private static void ShortcutRow(Panel parent, string keys, string description, bool last = false)
     {
-        var button = new Button { Content = label };
-        if (primary) button.Style = (Style)Resources["FT.PrimaryButton"];
-        button.Click += (_, _) => { try { action(); } catch (Exception error) { SetStatus(error.Message, true); } };
-        return button;
+        var row = new Grid { Margin = new Thickness(0, 0, 0, last ? 0 : 10) };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(172) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
+        row.ColumnDefinitions.Add(new ColumnDefinition());
+        var cap = new Border
+        {
+            Background = Palette.KeyCapFill,
+            BorderBrush = Palette.Border,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(5),
+            Padding = new Thickness(8, 3, 8, 3),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new TextBlock { Text = keys, FontSize = 11, FontWeight = Typography.HeadingWeight, Foreground = Palette.Foreground }
+        };
+        row.Children.Add(cap);
+        var desc = new TextBlock { Text = description, FontSize = 11.5, Foreground = Palette.Muted, TextWrapping = TextWrapping.Wrap, LineHeight = 17, VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(desc, 2);
+        row.Children.Add(desc);
+        parent.Children.Add(row);
     }
+
+    private static int GestureStyleIndex(string key) => Math.Max(0, Array.FindIndex(GestureSkins.Styles, item => item.Key == key));
+    private static string GestureStyleFromIndex(int index) => index >= 0 && index < GestureSkins.Styles.Length ? GestureSkins.Styles[index].Key : "OrbitalArc";
+    private static int GestureToneIndex(string key) => Math.Max(0, Array.FindIndex(GestureSkins.Tones, item => item.Key == key));
+    private static string GestureToneFromIndex(int index) => index >= 0 && index < GestureSkins.Tones.Length ? GestureSkins.Tones[index].Key : "Aqua";
+    private static int DesktopTriggerIndex(string key) => key == "Middle" ? 1 : key == "Both" ? 2 : 0;
+    private static string DesktopTriggerFromIndex(int index) => index == 1 ? "Middle" : index == 2 ? "Both" : "RightDrag";
+    private static int AutoHideFromStep(int step) => step <= 0 ? 0 : Math.Clamp(200 + step * 100, 300, 3000);
+    private static int StepFromAutoHide(int ms) => ms <= 0 ? 0 : Math.Clamp((int)Math.Round((ms - 200) / 100.0), 1, 28);
+
+    private void OnGestureActivityChanged(bool active)
+    {
+        _gestureActive = active;
+        UpdatePreviewLoopState();
+    }
+
+    private void UpdatePreviewLoopState()
+    {
+        if (_checkMode) return;
+        bool shouldRun = IsVisible && WindowState != WindowState.Minimized && _currentTab == 1 && !_gestureActive;
+        if (shouldRun) _gesturePreview.StartLoop();
+        else _gesturePreview.StopLoop();
+    }
+
+    private void SyncGesturePreview()
+    {
+        _gesturePreview.SetSkin(GestureStyleFromIndex(_gestureStyle.SelectedIndex), GestureToneFromIndex(_gestureTone.SelectedIndex));
+    }
+
+    internal void SelectTab(int index)
+    {
+        if (index < 0 || index >= _tabs.Length) return;
+        _tabs[index].IsChecked = true;
+        ShowTabPage(index);
+    }
+
+    private void ShowTabPage(int index)
+    {
+        _currentTab = index;
+        for (int i = 0; i < _pages.Length; i++)
+            _pages[i].Visibility = i == index ? Visibility.Visible : Visibility.Collapsed;
+        _scroll.ScrollToTop();
+        UpdatePreviewLoopState();
+    }
+
     private void Fill(Preferences value)
     {
         _filling = true;
-        _hover.Text = value.HoverMilliseconds.ToString(); _hold.Text = value.HoldMilliseconds.ToString();
-        _view.SelectedIndex = value.Grid ? 1 : 0; _theme.SelectedIndex = value.Theme == "Light" ? 1 : value.Theme == "Dark" ? 2 : 0;
-        _gestures.IsChecked = value.DirectionGestures; _animations.IsChecked = value.Animations; _desktop.IsChecked = !value.TestOnly;
-        _hold.IsEnabled = value.DirectionGestures; _filling = false;
+        _view.SelectedIndex = value.Grid ? 1 : 0;
+        _theme.SelectedIndex = value.Theme == "Light" ? 1 : value.Theme == "Dark" ? 2 : 0;
+        _language.SelectedIndex = I18n.LanguageIndex(value.Language);
+        _animations.IsChecked = value.Animations;
+        _startMinimized.IsChecked = value.StartMinimized;
+        _autoStart.IsChecked = !_checkMode && StartupManager.IsEnabled();
+
+        _hoverSlider.Value = Math.Clamp(value.HoverMilliseconds, _hoverSlider.Minimum, _hoverSlider.Maximum);
+        _hoverValue.Text = $"{(int)Math.Round(_hoverSlider.Value)} ms";
+        _autoHideSlider.Value = StepFromAutoHide(value.AutoHideMilliseconds);
+        _autoHideValue.Text = value.AutoHideMilliseconds <= 0 ? I18n.T("settings.autoHide.off") : $"{value.AutoHideMilliseconds} ms";
+        _gestureStyle.SelectedIndex = GestureStyleIndex(value.GestureStyle);
+        _gestureTone.SelectedIndex = GestureToneIndex(value.GestureTone);
+        _desktopTrigger.SelectedIndex = DesktopTriggerIndex(value.DesktopTrigger);
+        _gesturePreview.SetSkin(value.GestureStyle, value.GestureTone);
+        _gestures.IsChecked = value.DirectionGestures;
+        _holdSlider.Value = Math.Clamp(value.HoldMilliseconds, _holdSlider.Minimum, _holdSlider.Maximum);
+        _holdValue.Text = $"{(int)Math.Round(_holdSlider.Value)} ms";
+        _holdSlider.IsEnabled = value.DirectionGestures;
+        _pinnedPreviewSlider.Value = Math.Clamp(value.MaxPinnedPreviews, _pinnedPreviewSlider.Minimum, _pinnedPreviewSlider.Maximum);
+        _pinnedPreviewValue.Text = value.MaxPinnedPreviews <= 0 ? I18n.T("settings.pinnedPreview.off") : I18n.F("settings.pinnedPreview.count", value.MaxPinnedPreviews);
+
+        _globalRecall.IsChecked = value.GlobalRecallEnabled;
+        _filling = false;
     }
-    private void MarkChanges()
+
+    private void CommitPreferenceChange()
     {
         if (_filling) return;
-        _hold.IsEnabled = _gestures.IsChecked == true;
-        bool dirty = _hover.Text != _preferences.HoverMilliseconds.ToString() || (_gestures.IsChecked == true && _hold.Text != _preferences.HoldMilliseconds.ToString()) || _view.SelectedIndex != (_preferences.Grid ? 1 : 0) || _theme.SelectedIndex != (_preferences.Theme == "Light" ? 1 : _preferences.Theme == "Dark" ? 2 : 0) || _gestures.IsChecked != _preferences.DirectionGestures || _animations.IsChecked != _preferences.Animations || _desktop.IsChecked == _preferences.TestOnly;
-        _save.IsEnabled = dirty;
-        _dirtyHint.Text = dirty ? "有尚未保存的更改 · Ctrl+S 保存" : "设置已同步 · 关闭窗口后仍在托盘运行";
-        _validation.Visibility = Visibility.Collapsed;
-    }
-    private void SaveDraft()
-    {
-        if (_controller.InteractionPaused) { SetStatus("请先完成当前文件操作、菜单或拖动，再保存设置。"); return; }
-        if (!int.TryParse(_hover.Text, out int hover) || hover < 150 || hover > 2000) { Invalid(_hover, "悬停时间请填写 150—2000 之间的整数毫秒数。"); return; }
-        int hold = _preferences.HoldMilliseconds;
-        if (_gestures.IsChecked == true && (!int.TryParse(_hold.Text, out hold) || hold < 350 || hold > 2500)) { Invalid(_hold, "长按时间请填写 350—2500 之间的整数毫秒数。"); return; }
-        var draft = _preferences.Copy(); draft.HoverMilliseconds = hover; draft.HoldMilliseconds = hold;
-        draft.Grid = _view.SelectedIndex == 1; draft.Theme = _theme.SelectedIndex == 1 ? "Light" : _theme.SelectedIndex == 2 ? "Dark" : "System";
-        draft.DirectionGestures = _gestures.IsChecked == true; draft.Animations = _animations.IsChecked == true; draft.TestOnly = _desktop.IsChecked != true;
+        _holdSlider.IsEnabled = _gestures.IsChecked == true;
+
+        var draft = _preferences.Copy();
+        draft.Grid = _view.SelectedIndex == 1;
+        draft.Theme = _theme.SelectedIndex == 1 ? "Light" : _theme.SelectedIndex == 2 ? "Dark" : "System";
+        draft.Language = I18n.LanguageFromIndex(_language.SelectedIndex);
+        draft.Animations = _animations.IsChecked == true;
+        draft.StartMinimized = _startMinimized.IsChecked == true;
+        draft.HoverMilliseconds = (int)Math.Round(_hoverSlider.Value);
+        draft.AutoHideMilliseconds = AutoHideFromStep((int)Math.Round(_autoHideSlider.Value));
+        draft.GestureStyle = GestureStyleFromIndex(_gestureStyle.SelectedIndex);
+        draft.GestureTone = GestureToneFromIndex(_gestureTone.SelectedIndex);
+        draft.DesktopTrigger = DesktopTriggerFromIndex(_desktopTrigger.SelectedIndex);
+        draft.DirectionGestures = _gestures.IsChecked == true;
+        draft.HoldMilliseconds = (int)Math.Round(_holdSlider.Value);
+        draft.MaxPinnedPreviews = (int)Math.Round(_pinnedPreviewSlider.Value);
+        draft.GlobalRecallEnabled = _globalRecall.IsChecked == true;
+        draft.GlobalRecallHotkey = "Alt+Space";
+
+        if (_controller.InteractionPaused)
+        {
+            SetStatus(I18n.T("settings.status.busy"));
+            return;
+        }
         try
         {
             draft.Save();
-            if (!_controller.Configure(draft)) { SetStatus("当前操作还未结束，设置会在下次启动时使用。", true); return; }
-            _preferences = draft; Fill(draft); UpdateMode(); MarkChanges();
+            if (!_controller.Configure(draft))
+            {
+                SetStatus(I18n.T("settings.status.deferred"));
+                return;
+            }
+            _preferences = draft;
+            UpdateStatusBadge();
+            SetStatus(I18n.T("settings.status.saved"));
         }
-        catch (Exception error) { SetStatus("设置未能保存：" + error.Message, true); }
+        catch (Exception error)
+        {
+            SetStatus(I18n.F("settings.status.saveFailed", error.Message), true);
+        }
     }
-    private void Invalid(TextBox input, string message) { _validation.Text = message; _validation.Visibility = Visibility.Visible; input.Focus(); input.SelectAll(); }
-    private void UpdateMode() => _mode.Text = _preferences.TestOnly ? "测试资料模式" : "桌面接入已开启";
-    private void OnStatus(string message) => SetStatus(message);
-    private void OnPreferencesChanged(Preferences preferences) { _preferences = preferences; MarkChanges(); }
-    private void SetStatus(string message, bool error = false) { _status.Text = message; _status.ToolTip = message; _status.Foreground = error ? Palette.Error : Palette.Muted; }
-    private void ThemeChanged() { if (IsLoaded) Native.DarkTitle(new WindowInteropHelper(this).Handle, Palette.Dark); }
 
-    internal bool FooterFits => new[] { _save, _quit }.All(button =>
+    private void ApplyAutoStart(bool enabled)
+    {
+        if (_filling || _checkMode) return;
+        var (ok, message) = StartupManager.SetEnabled(enabled);
+        if (!ok)
+        {
+            _filling = true;
+            _autoStart.IsChecked = StartupManager.IsEnabled();
+            _filling = false;
+        }
+        SetStatus(message, !ok);
+    }
+
+    private void RestoreDefaults()
+    {
+        var fresh = new Preferences { FirstRunCompleted = _preferences.FirstRunCompleted };
+        Fill(fresh);
+        CommitPreferenceChange();
+        SetStatus(I18n.T("settings.status.restored"));
+    }
+
+    private void MarkFirstRunCompleted()
+    {
+        if (_checkMode || _preferences.FirstRunCompleted) return;
+        try
+        {
+            _preferences.FirstRunCompleted = true;
+            _preferences.Save();
+        }
+        catch { }
+    }
+
+    internal void UpdateStatusBadge()
+    {
+        if (_controller.DesktopHoverPaused)
+        {
+            _modeText.Text = I18n.T("settings.badge.paused");
+            _statusDot.Fill = Palette.Muted;
+        }
+        else
+        {
+            _modeText.Text = I18n.T("settings.badge.ready");
+            _statusDot.Fill = Palette.Accent;
+        }
+    }
+
+    private void OnStatus(string message) => SetStatus(message);
+    private void OnPreferencesChanged(Preferences preferences) { _preferences = preferences; UpdateStatusBadge(); }
+    private void SetStatus(string message, bool error = false) { _status.Text = message; _status.ToolTip = message; _status.Foreground = error ? Palette.Error : Palette.Muted; }
+    private void ThemeChanged()
+    {
+        if (IsLoaded) Native.DarkTitle(new WindowInteropHelper(this).Handle, Palette.Dark);
+        _gesturePreview.InvalidateVisual();
+    }
+
+    internal bool FooterFits => new[] { _defaultsButton, _quitButton }.All(button =>
     {
         var bounds = button.TransformToAncestor(this).TransformBounds(new Rect(button.RenderSize));
-        return button.ActualWidth >= 80 && button.ActualHeight >= 34 && bounds.Left >= 0 && bounds.Top >= 0 && bounds.Right <= ActualWidth && bounds.Bottom <= ActualHeight;
+        return button.ActualWidth >= 70 && button.ActualHeight >= 30 && bounds.Left >= 0 && bounds.Top >= 0 && bounds.Right <= ActualWidth && bounds.Bottom <= ActualHeight;
     });
-    internal bool SettingsScrolls => _scroll.ScrollableHeight > 0 && _scroll.ViewportHeight > 120;
+
+    internal bool SettingsScrolls => _scroll.ViewportHeight > 120;
 
     internal async Task ExportPreviewAsync(string name, double scroll = 0)
     {
-        _scroll.ScrollToVerticalOffset(scroll); UpdateLayout();
-        await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ContextIdle);
-        double scale = Native.Scale;
+        _scroll.ScrollToVerticalOffset(scroll);
+        UpdateLayout();
+        await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Render);
+        double scale = Native.ScaleForWindow(new WindowInteropHelper(this).Handle);
         var surface = (FrameworkElement)Content;
         var output = new RenderTargetBitmap((int)Math.Ceiling(surface.ActualWidth * scale), (int)Math.Ceiling(surface.ActualHeight * scale), 96 * scale, 96 * scale, PixelFormats.Pbgra32);
-        output.Render(surface); var encoder = new PngBitmapEncoder(); encoder.Frames.Add(BitmapFrame.Create(output));
-        string directory = Path.Combine(Paths.ProjectRoot, "artifacts"); Directory.CreateDirectory(directory);
-        using var file = File.Create(Path.Combine(directory, name)); encoder.Save(file);
+        output.Render(surface);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(output));
+        string directory = Path.Combine(Paths.ProjectRoot, "artifacts");
+        Directory.CreateDirectory(directory);
+        using var file = File.Create(Path.Combine(directory, name));
+        encoder.Save(file);
     }
 }

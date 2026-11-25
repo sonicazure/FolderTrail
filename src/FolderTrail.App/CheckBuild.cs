@@ -11,7 +11,11 @@ internal static class CheckBuild
     internal static CheckBuildIdentity Identity { get; } = ReadIdentity();
     private static CheckBuildIdentity ReadIdentity()
     {
-        using var stream = File.OpenRead(typeof(Program).Assembly.Location);
+        // Prefer the adjacent FolderTrail.dll (development/source-check builds); fall back to ProcessPath for single-file publishes.
+        string candidate = Path.Combine(AppContext.BaseDirectory, "FolderTrail.dll");
+        if (!File.Exists(candidate)) candidate = Environment.ProcessPath ?? "";
+        if (string.IsNullOrEmpty(candidate) || !File.Exists(candidate)) return new(Program.Version, "");
+        using var stream = File.OpenRead(candidate);
         return new(Program.Version, Convert.ToHexString(SHA256.HashData(stream)));
     }
 }

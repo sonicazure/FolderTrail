@@ -268,12 +268,7 @@ internal static class ShellChecks
             string copiedApp = Path.Combine(markedRoot, "artifacts", "复制的便携版"); Directory.CreateDirectory(copiedApp);
             Check("portable copy never inherits an unrelated ancestor project", FileOperations.Same(Paths.ResolveProjectRoot(copiedApp), copiedApp));
             void Link(string path, string destination, string description = "")
-            {
-                object shellObject = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell")!)!;
-                object? shortcutObject = null;
-                try { dynamic shell = shellObject; dynamic shortcut = shell.CreateShortcut(path); shortcutObject = shortcut; shortcut.TargetPath = destination; shortcut.Description = description; shortcut.Save(); }
-                finally { if (shortcutObject != null) Marshal.FinalReleaseComObject(shortcutObject); Marshal.FinalReleaseComObject(shellObject); }
-            }
+                => ShellLinks.Create(path, destination, description);
             var oldPolicy = AccessPolicy.Current;
             try
             {
@@ -291,6 +286,40 @@ internal static class ShellChecks
                 Check("network paths are rejected before filesystem probing", !AccessPolicy.IsPlainLocalPath(@"\\foldertrail-unavailable.invalid\share"));
                 Check("relative clipboard paths cannot select an implicit working folder", !AccessPolicy.IsPlainLocalPath("relative.txt") && !Demo.IsAllowed("test-data\\资料.txt"));
                 Check("a new local child path remains valid before creation", AccessPolicy.IsPlainLocalPath(Path.Combine(fixture, "尚未创建", "子目录")));
+                string junction = Path.Combine(fixture, "目录联接自检");
+                var mklink = Process.Start(new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{junction}\" \"{target}\"") { UseShellExecute = false, CreateNoWindow = true });
+                mklink?.WaitForExit(5000);
+                if (Directory.Exists(junction))
+                {
+                    try
+                    {
+                        Check("junction reparse point metadata is classified as unsupported link", AccessPolicy.TryReadMetadata(junction, out var jMeta) && jMeta.IsUnsupportedReparse);
+                        Check("directory junction remains rejected by local access policy", !AccessPolicy.IsPlainLocalPath(junction) && !AccessPolicy.IsPlainLocalPath(Path.Combine(junction, "child.txt")));
+                        Check("directory junction signature does not recurse into linked target", FileOperations.Signature(junction)?.StartsWith("unverified:", StringComparison.Ordinal) == true);
+                    }
+                    finally { Directory.Delete(junction); }
+                }
+                string customFolder = Path.Combine(fixture, "自定义图标目录");
+                Directory.CreateDirectory(customFolder);
+                string desktopIni = Path.Combine(customFolder, "desktop.ini");
+                File.WriteAllText(desktopIni, "[.ShellClassInfo]\r\nIconResource=%SystemRoot%\\System32\\SHELL32.dll,43\r\n");
+                File.SetAttributes(desktopIni, FileAttributes.Hidden | FileAttributes.System);
+                File.SetAttributes(customFolder, FileAttributes.Directory | FileAttributes.ReadOnly);
+                try
+                {
+                    Check("plain folder uses fast extension cache without exact probe", !ShellIcons.NeedsExactIcon(target, true, (uint)File.GetAttributes(target), false));
+                    Check("custom desktop.ini folder is flagged for exact icon loading", ShellIcons.NeedsExactIcon(customFolder, true, (uint)File.GetAttributes(customFolder), false));
+                    Check("shortcut file is flagged for exact icon loading", ShellIcons.NeedsExactIcon(link, false, (uint)File.GetAttributes(link), false));
+                    Check("cloud placeholder file never triggers exact shell icon probe", !ShellIcons.NeedsExactIcon(link, false, (uint)File.GetAttributes(link), true));
+                    var exactFolderIcon = ShellIcons.ForExact(customFolder, Directory.GetLastWriteTimeUtc(customFolder));
+                    var exactLinkIcon = ShellIcons.ForExact(link, File.GetLastWriteTimeUtc(link));
+                    Check("exact shell icon extractor returns frozen bitmaps for custom folders and shortcuts", exactFolderIcon is { IsFrozen: true } && exactLinkIcon is { IsFrozen: true });
+                }
+                finally
+                {
+                    File.SetAttributes(customFolder, FileAttributes.Directory);
+                    File.SetAttributes(desktopIni, FileAttributes.Normal);
+                }
                 string occupied = Path.Combine(fixture, Demo.ShortcutName + ".lnk"); Link(occupied, target, "原有入口，保持不动");
                 string managed = Demo.CreateShortcut(fixture);
                 Check("test shortcut preserves an unrelated existing name", !FileOperations.Same(managed, occupied) && FileOperations.Same(DesktopResolver.ResolveShortcut(occupied)?.Path, target));
@@ -298,6 +327,13 @@ internal static class ShellChecks
                 Link(managed, Path.Combine(fixture, "旧项目位置"), "FolderTrail 专用测试目录");
                 string repaired = Demo.CreateShortcut(fixture);
                 Check("owned shortcut repairs a stale target without adding duplicates", FileOperations.Same(repaired, managed) && FileOperations.Same(DesktopResolver.ResolveShortcut(repaired)?.Path, Paths.DemoRoot));
+                Check("native GBK pinyin initials resolve Chinese project folder names",
+                    FolderTrail.Core.EntryFilter.Matches("01 项目资料", "xmzl", ChineseInitials.Resolve) &&
+                    FolderTrail.Core.EntryFilter.Matches("01 研究计划", "yjjh", ChineseInitials.Resolve) &&
+                    FolderTrail.Core.EntryFilter.Matches("径览测试资料", "jlcszl", ChineseInitials.Resolve) &&
+                    FolderTrail.Core.EntryFilter.Matches("01 第一轮材料", "dylcl", ChineseInitials.Resolve) &&
+                    FolderTrail.Core.EntryFilter.Matches("02 阅读与笔记", "ydybj", ChineseInitials.Resolve) &&
+                    !FolderTrail.Core.EntryFilter.Matches("01 项目资料", "yjjh", ChineseInitials.Resolve));
             }
             finally { AccessPolicy.Current = oldPolicy; }
             Write(null); return 0;

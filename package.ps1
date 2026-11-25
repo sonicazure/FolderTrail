@@ -1,4 +1,4 @@
-﻿param([string]$OutputDirectory = (Join-Path $PSScriptRoot 'artifacts'), [switch]$Verify)
+﻿param([string]$OutputDirectory = (Join-Path $PSScriptRoot 'artifacts'), [switch]$Verify, [string]$Flavor = 'portable')
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $projectRoot = [System.IO.Path]::GetFullPath($PSScriptRoot)
@@ -26,35 +26,48 @@ if ($Verify) {
     }
 }
 @'
-径览 FolderTrail · 便携试用版
+FolderTrail · 径览 (Portable)
+=============================
 
-1. 将整个 FolderTrail 文件夹解压到你方便的位置，双击 FolderTrail.exe。
-2. 先点“四层展开演示”：各层会逐一展开，可向不同方向折返。
-3. 默认悬停 500 毫秒展开；在文件夹上停住长按 400 毫秒，看到粗箭头后拖动可选择方向。按住时跨到图标另一侧可立即改向。
-4. 单击选择，双击或 Enter 用外部应用打开文件。打开文件后，再次进入原入口可恢复此前的层级和位置。
-5. 手势中 Esc 取消手势；正常浏览中 Esc 或点击面板外部关闭整组，下次从第一层开始。
-6. 可在设置里启用“桌面文件夹接入（试用）”。目前支持普通本地文件夹和文件夹快捷方式。
+[中文快速上手]
+1. 解压整个 FolderTrail 文件夹到任意本地目录，双击运行 FolderTrail.exe。
+2. 首次启动会打开设置窗口：可在「常规」页选择视图、主题与界面语言（内置 10 种主流语言，默认跟随系统）。关闭设置窗口后程序静默驻留系统托盘。
+3. 在 Windows 桌面上的任意本地文件夹或文件夹快捷方式上，按住鼠标右键（可在设置中改为中键或双键）向任意方向滑动并松手，即可展开第一层面板。
+4. 面板内高频操作：
+   - 悬停子文件夹自动向侧方级联展开；右键按住子文件夹拖动可手动指定展开方向。
+   - 悬停文件按 Space 或鼠标中键触发轻掠速览（图片、文本、PDF/Office 原生预览、缩略图），点击右上角图钉可钉为可拖拽/缩放的独立预览小窗。
+   - 直接打字即可即时筛选当前文件夹（支持中文拼音首字母）。
+   - 左键拖动标题栏可调整面板展开方向；点右上角图钉（或 Ctrl+P）可在「钉在桌面 / 全局置顶 / 取消固定」间切换。
+   - 拖拽条目边缘可保存手动排列顺序；支持复制/剪切/粘贴/F2 原位重命名/新建文件夹/回收站删除，以及 Ctrl+Z 撤销（含排序变化）。
+   - Backspace 收起最深一层；Esc 取消手势、关闭速览、清空筛选或收起面板；Alt+Space 启用全局复径（可在设置开启）。
+5. 绿色便携与卸载：
+   - 零注册表写入；设置、手动排序与日志均保存在同目录 data/ 中。
+   - 如开启了「开机静默自启」，仅在当前用户 Startup 目录放入快捷方式，关闭即自动删除。
+   - 卸载时只需从托盘退出程序并删除整个 FolderTrail 文件夹。
 
-右键可复制、剪切、粘贴、重命名、新建文件夹、移到回收站和撤销。支持 Ctrl/Shift 多选及常用快捷键；Ctrl+Z 在本组面板内有效，关闭整组即清空历史。
-拖动默认移动，Ctrl 可明确复制。复制粘贴按剪贴板的复制／剪切标记执行。文件操作采用 Windows 冲突和进度提示。
-拖到条目边缘时，虚线表示实际插入位置，放下后保存手动排列顺序。拖到文件夹中央时表示移入其中。默认保留文件夹在前；每层“⋯ → 排序方式”可切回文件名等自动排序。Ctrl+Z 一并撤销该次文件操作与顺序变化。
-
-关闭设置窗口会隐藏到托盘。更新或删除前，请从托盘或设置窗口选择“退出径览”。
-程序自带运行环境；不需要安装 SDK，没有开机自启、全局热键或注册表集成。
-设置、日志和撤销副本在 data 文件夹；测试资料在 test-data 文件夹，首次运行生成。删除其中的文件后不会在重启时重新出现；若整个测试资料根目录被删除，下次运行会重新建立示例。
-不想继续试用时，先退出，删除可选的桌面测试入口，再删除整个 FolderTrail 文件夹即可。若向测试资料中放入了自己的文件，先取出。
-
-目前没有搜索、缩略图和快速预览；网络、目录联接和云端占位内容尚未接入。
-这是仍在打磨的试用原型，长按和跨应用拖动仍需结合你的实际使用继续验证。
-'@ | Set-Content -LiteralPath (Join-Path $packageDirectory '开始使用.txt') -Encoding utf8
+[Quick Start (English)]
+1. Extract the FolderTrail folder anywhere locally and launch FolderTrail.exe.
+2. Pick your view, theme, and interface language (10 languages built in, follows Windows by default) in Settings. Closing Settings keeps FolderTrail running silently in the system tray.
+3. Right-click and drag (or middle-click drag, configurable) any local folder or folder shortcut on your Windows desktop in any direction, then release to expand level 1.
+4. Essentials:
+   - Hover subfolders to cascade; right-drag a subfolder to choose its expand direction; drag any panel title bar to redirect it.
+   - Hover any file and press Space (or middle-click) for Quick Preview (images, text, native PDF/Office, thumbnails), and pin previews as floating desktop windows.
+   - Just start typing to filter items instantly; drag items to save custom manual order; F2 inline rename; Ctrl+Z undo (including manual order changes).
+   - 100% portable, zero registry writes. Settings live in ./data/. To uninstall, quit from the tray and delete this folder.
+'@ | Set-Content -LiteralPath (Join-Path $packageDirectory 'README-QuickStart.txt') -Encoding utf8
+$exeHash = (Get-FileHash -LiteralPath (Join-Path $packageDirectory 'FolderTrail.exe') -Algorithm SHA256).Hash
+$dllPath = Join-Path $packageDirectory 'FolderTrail.dll'
+$appHash = if (Test-Path -LiteralPath $dllPath) { (Get-FileHash -LiteralPath $dllPath -Algorithm SHA256).Hash } else { $exeHash }
 @{
     version = $version
+    flavor = $Flavor
     portable = $true
+    singleFile = (-not (Test-Path -LiteralPath $dllPath))
     includesUserSettingsOrLogs = $false
-    executableSha256 = (Get-FileHash -LiteralPath (Join-Path $packageDirectory 'FolderTrail.exe') -Algorithm SHA256).Hash
-    applicationSha256 = (Get-FileHash -LiteralPath (Join-Path $packageDirectory 'FolderTrail.dll') -Algorithm SHA256).Hash
+    executableSha256 = $exeHash
+    applicationSha256 = $appHash
 } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $packageDirectory 'package.json') -Encoding utf8
-$archive = Join-Path ([System.IO.Path]::GetFullPath($OutputDirectory)) ('FolderTrail-' + $version + '-portable.zip')
+$archive = Join-Path ([System.IO.Path]::GetFullPath($OutputDirectory)) ('FolderTrail-' + $version + '-' + $Flavor + '.zip')
 $temporaryArchive = $archive + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'
 [System.IO.Compression.ZipFile]::CreateFromDirectory($packageWork, $temporaryArchive, [System.IO.Compression.CompressionLevel]::Optimal, $false)
 Move-Item -LiteralPath $temporaryArchive -Destination $archive -Force

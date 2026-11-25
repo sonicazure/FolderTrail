@@ -9,11 +9,12 @@ public enum RootVisit { Fresh, Unchanged, Restored }
 public sealed class LevelState
 {
     public string Path { get; set; } = "";
+    public string? SourceEntryPath { get; set; }
     public ExpandDirection Direction { get; set; }
     public bool ManualDirection { get; set; }
     public double ScrollOffset { get; set; }
     public string[] SelectedPaths { get; set; } = [];
-    public LevelState Copy() => new() { Path = Path, Direction = Direction, ManualDirection = ManualDirection, ScrollOffset = ScrollOffset, SelectedPaths = (string[])SelectedPaths.Clone() };
+    public LevelState Copy() => new() { Path = Path, SourceEntryPath = SourceEntryPath, Direction = Direction, ManualDirection = ManualDirection, ScrollOffset = ScrollOffset, SelectedPaths = (string[])SelectedPaths.Clone() };
 }
 
 public sealed class BrowserSession
@@ -40,11 +41,13 @@ public sealed class BrowserSession
         return RootVisit.Fresh;
     }
 
-    public bool OpenChild(int parentIndex, string path, ExpandDirection direction, bool manual = false)
+    public bool OpenChild(int parentIndex, string path, ExpandDirection direction, bool manual = false, string? sourceEntryPath = null)
     {
         if (parentIndex < 0 || parentIndex >= Levels.Count) throw new ArgumentOutOfRangeException(nameof(parentIndex));
         int index = parentIndex + 1;
-        if (index < Levels.Count && string.Equals(Levels[index].Path, path, StringComparison.OrdinalIgnoreCase))
+        string effectiveSource = string.IsNullOrEmpty(sourceEntryPath) ? path : sourceEntryPath;
+        if (index < Levels.Count && string.Equals(Levels[index].Path, path, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(Levels[index].SourceEntryPath ?? Levels[index].Path, effectiveSource, StringComparison.OrdinalIgnoreCase))
         {
             if (manual || !Levels[index].ManualDirection)
             {
@@ -54,7 +57,7 @@ public sealed class BrowserSession
             return false;
         }
         PruneFrom(index);
-        Levels.Add(new() { Path = path, Direction = direction, ManualDirection = manual });
+        Levels.Add(new() { Path = path, SourceEntryPath = effectiveSource, Direction = direction, ManualDirection = manual });
         Visibility = SessionVisibility.Visible;
         return true;
     }

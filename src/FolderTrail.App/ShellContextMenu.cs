@@ -25,7 +25,7 @@ internal static class ShellContextMenu
             var children = new nint[paths.Count]; var folderId = new Guid("000214E6-0000-0000-C000-000000000046");
             for (int index = 0; index < paths.Count; index++)
             {
-                if (index > 0 && !FileOperations.Same(Path.GetDirectoryName(paths[0]), Path.GetDirectoryName(paths[index]))) throw new IOException("系统菜单仅支持同一目录内的项目。");
+                if (index > 0 && !FileOperations.Same(Path.GetDirectoryName(paths[0]), Path.GetDirectoryName(paths[index]))) throw new IOException(I18n.T("error.systemMenuSameDirOnly"));
                 SHParseDisplayName(paths[index], 0, out var absolute, 0, out _); allocations.Add(absolute);
                 SHBindToParent(absolute, ref folderId, out var current, out children[index]);
                 if (parent == null) parent = current; else Marshal.ReleaseComObject(current);

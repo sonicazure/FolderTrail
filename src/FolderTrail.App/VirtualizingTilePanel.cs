@@ -10,7 +10,7 @@ namespace FolderTrail;
 internal sealed class VirtualizingTilePanel : VirtualizingPanel, IScrollInfo
 {
     private const int Columns = 4;
-    private const double RowHeight = 70;
+    private const double RowHeight = 80;
     private Size _extent, _viewport;
     private double _offset;
     public VirtualizingTilePanel() => ClipToBounds = true;
@@ -28,8 +28,11 @@ internal sealed class VirtualizingTilePanel : VirtualizingPanel, IScrollInfo
         if (changed) ScrollOwner?.InvalidateScrollInfo();
         int first = Math.Max(0, (int)(_offset / RowHeight) - 1) * Columns;
         int last = Math.Min(owner.Items.Count - 1, ((int)Math.Ceiling((_offset + height) / RowHeight) + 1) * Columns - 1);
+        // WPF requires accessing InternalChildren before ItemContainerGenerator so the generator is initialized on the first measure pass.
+        var children = InternalChildren;
         var generator = ItemContainerGenerator;
-        for (int child = InternalChildren.Count - 1; child >= 0; child--)
+        if (generator == null) return viewport;
+        for (int child = children.Count - 1; child >= 0; child--)
         {
             var position = new GeneratorPosition(child, 0);
             int itemIndex = generator.IndexFromGeneratorPosition(position);

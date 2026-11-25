@@ -1,16 +1,26 @@
 ﻿param([ValidateSet('Window', 'Shell')][string]$Mode = 'Window')
 $ErrorActionPreference = 'Stop'
-# Compile and inherit the complete private runtime environment from the supported entry point.
+# Compile and inherit the complete runtime environment from the supported entry point.
 & (Join-Path $PSScriptRoot 'build.ps1')
 if ($LASTEXITCODE -ne 0) { throw 'Source build failed.' }
-$privateCli = Join-Path $PSScriptRoot '.tools\cli-home'
-if ($env:DOTNET_CLI_HOME -ne $privateCli -or $env:DOTNET_GENERATE_ASPNET_CERTIFICATE -ne 'false' -or $env:DOTNET_CLI_TELEMETRY_OPTOUT -ne '1') { throw 'Private build environment was not applied.' }
+$privateDotnet = Join-Path $PSScriptRoot '.tools\dotnet\dotnet.exe'
+$usePrivateSdk = Test-Path -LiteralPath $privateDotnet
+if ($usePrivateSdk) {
+    $privateCli = Join-Path $PSScriptRoot '.tools\cli-home'
+    if ($env:DOTNET_CLI_HOME -ne $privateCli -or $env:DOTNET_GENERATE_ASPNET_CERTIFICATE -ne 'false' -or $env:DOTNET_CLI_TELEMETRY_OPTOUT -ne '1') { throw 'Private build environment was not applied.' }
+    $dotnetExe = $privateDotnet
+}
+else {
+    $cmd = Get-Command dotnet -ErrorAction SilentlyContinue
+    if (-not $cmd) { throw 'dotnet SDK not found on PATH.' }
+    $dotnetExe = $cmd.Source
+}
 $compiledDirectory = Join-Path $PSScriptRoot 'src\FolderTrail.App\bin\Release\net10.0-windows'
 $compiledDll = Join-Path $compiledDirectory 'FolderTrail.dll'
 $flag = if ($Mode -eq 'Window') { '--interaction-check' } else { '--shell-check' }
 $reportName = if ($Mode -eq 'Window') { 'interaction-checks.json' } else { 'shell-checks.json' }
 $startedUtc = [DateTime]::UtcNow
-$check = Start-Process -FilePath (Join-Path $PSScriptRoot '.tools\dotnet\dotnet.exe') -ArgumentList ('"' + $compiledDll + '" ' + $flag) -WindowStyle Hidden -PassThru -Wait
+$check = Start-Process -FilePath $dotnetExe -ArgumentList ('"' + $compiledDll + '" ' + $flag) -WindowStyle Hidden -PassThru -Wait
 $reportPath = Join-Path $compiledDirectory ('artifacts\' + $reportName)
 if (-not (Test-Path -LiteralPath $reportPath) -or (Get-Item -LiteralPath $reportPath).LastWriteTimeUtc -lt $startedUtc) { throw 'This source check did not produce a current report.' }
 $report = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json

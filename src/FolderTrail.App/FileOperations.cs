@@ -59,9 +59,9 @@ internal sealed class FileOperations : IDisposable
         {
             requests = requests.Select(raw =>
             {
-                if (!_allowed(raw.Source) || (raw.Destination != null && !_allowed(raw.Destination))) throw new IOException("此位置尚未启用，或属于暂不支持的网络、链接目录。");
+                if (!_allowed(raw.Source) || (raw.Destination != null && !_allowed(raw.Destination))) throw new IOException(I18n.T("error.locationUnsupported"));
                 var normalized = raw with { Source = Path.TrimEndingDirectorySeparator(Path.GetFullPath(raw.Source)), Destination = raw.Destination == null ? null : Path.TrimEndingDirectorySeparator(Path.GetFullPath(raw.Destination)) };
-                if (normalized.Action != FileAction.NewFolder && Same(normalized.Source, Path.GetPathRoot(normalized.Source))) throw new IOException("此版本不直接操作整个磁盘，请选择磁盘内的文件或文件夹。");
+                if (normalized.Action != FileAction.NewFolder && Same(normalized.Source, Path.GetPathRoot(normalized.Source))) throw new IOException(I18n.T("error.wholeDriveUnsupported"));
                 return normalized;
             }).ToArray();
             var batch = TryExecuteIndependentBatch(requests, owner, steps);
@@ -69,7 +69,7 @@ internal sealed class FileOperations : IDisposable
             foreach (var raw in requests)
             {
                 var request = raw;
-                if (!_allowed(request.Source) || (request.Destination != null && !_allowed(request.Destination))) throw new IOException("此位置尚未启用，或属于暂不支持的网络、链接目录。可在设置中启用桌面文件夹接入。");
+                if (!_allowed(request.Source) || (request.Destination != null && !_allowed(request.Destination))) throw new IOException(I18n.T("error.locationOutOfScope"));
                 string? expected = request.Action switch
                 {
                     FileAction.Copy or FileAction.Move => Path.Combine(request.Destination!, request.Name ?? Path.GetFileName(request.Source)),
@@ -77,14 +77,14 @@ internal sealed class FileOperations : IDisposable
                     FileAction.NewFolder => Path.Combine(request.Source, request.Name!),
                     _ => null
                 };
-                if (expected != null && !_allowed(expected)) throw new IOException("目标路径不在允许的目录中。");
+                if (expected != null && !_allowed(expected)) throw new IOException(I18n.T("error.targetNotAllowed"));
                 if (request.Action == FileAction.Move && Same(request.Source, expected)) continue;
                 if (request.Action == FileAction.Copy && Same(request.Source, expected))
                 {
                     string name = FreeCopyName(request.Source, request.Destination!);
                     request = request with { Name = name }; expected = Path.Combine(request.Destination!, name);
                 }
-                if (request.Destination != null && Directory.Exists(request.Source) && IsInside(request.Destination, request.Source)) throw new IOException("不能把文件夹放进它自己或它的子目录。");
+                if (request.Destination != null && Directory.Exists(request.Source) && IsInside(request.Destination, request.Source)) throw new IOException(I18n.T("error.folderIntoSelf"));
                 var rebases = CaptureRebases(request, expected, steps);
                 string? targetBackup = null, sourceBackup = null;
                 bool existed = expected != null && Exists(expected);
@@ -180,7 +180,7 @@ internal sealed class FileOperations : IDisposable
     {
         string directory = Path.Combine(_journalRoot, Guid.NewGuid().ToString("N")); Directory.CreateDirectory(directory);
         var copied = ShellInterop.Perform([new(FileAction.Copy, path, directory)], owner);
-        if (copied.Count != 1 || copied[0].Actual == null) throw new IOException("未能保留冲突项目的撤销副本，已停止本次操作。");
+        if (copied.Count != 1 || copied[0].Actual == null) throw new IOException(I18n.T("error.undoBackupFailed"));
         return copied[0].Actual!;
     }
     internal Task<bool> UndoAsync(nint owner, Func<string, bool> confirm) => _worker.Run(() => Undo(owner, confirm));
@@ -197,10 +197,10 @@ internal sealed class FileOperations : IDisposable
                 if (!step.CustomUndo()) return false;
                 steps.RemoveAt(index); continue;
             }
-            if (change.Action != FileAction.Recycle && !MatchesSignature(change.Actual, step.Signature) && !confirm("“" + Path.GetFileName(change.Actual) + "”已发生变化，或暂时无法核对。是否仍要撤销？撤销中移除的内容会进入回收站。")) return false;
+            if (change.Action != FileAction.Recycle && !MatchesSignature(change.Actual, step.Signature) && !confirm(I18n.F("error.undoModifiedConfirm", Path.GetFileName(change.Actual) ?? ""))) return false;
             if (change.Action == FileAction.Recycle)
             {
-                if (change.Recycled == null) throw new IOException("回收站未提供此项目的恢复信息。");
+                if (change.Recycled == null) throw new IOException(I18n.T("error.recycleNoRestoreInfo"));
                 EnsureParent(change.Original, confirm);
                 Require(ShellInterop.Perform([new(FileAction.Move, change.Recycled, Path.GetDirectoryName(change.Original), Path.GetFileName(change.Original))], owner));
             }
@@ -221,7 +221,7 @@ internal sealed class FileOperations : IDisposable
             }
             else
             {
-                if (change.Actual == null || !Exists(change.Actual)) throw new IOException("要撤销的项目已被其他程序移走或删除。尚未更改剩余记录。");
+                if (change.Actual == null || !Exists(change.Actual)) throw new IOException(I18n.T("error.undoItemMissing"));
                 EnsureParent(change.Original, confirm);
                 Require(ShellInterop.Perform([new(FileAction.Move, change.Actual, Path.GetDirectoryName(change.Original), Path.GetFileName(change.Original))], owner));
             }
@@ -242,26 +242,31 @@ internal sealed class FileOperations : IDisposable
         }
         _undo.Pop(); return true;
     }
-    private static void Require(List<ShellChange> changes) { if (changes.Count == 0) throw new OperationCanceledException("操作未完成，仍保留可继续撤销的记录。"); }
+    private static void Require(List<ShellChange> changes) { if (changes.Count == 0) throw new OperationCanceledException(I18n.T("error.opIncomplete")); }
     private static void EnsureParent(string path, Func<string, bool> confirm)
     {
         string parent = Path.GetDirectoryName(path)!;
         if (!Directory.Exists(parent))
         {
-            if (!confirm("原目录已不存在。是否重新创建“" + parent + "”以继续撤销？")) throw new OperationCanceledException();
+            if (!confirm(I18n.F("error.undoRecreateParentConfirm", parent))) throw new OperationCanceledException();
             Directory.CreateDirectory(parent);
         }
     }
-    internal Task ClearAsync() => _worker.Run(() =>
+    internal Task ClearAsync()
     {
-        _undo.Clear();
-        try { DeleteJournalDirectory(_journalRoot, Path.Combine(Paths.Data, "undo")); }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { Paths.Log("Undo cache cleanup: " + error.Message); }
-        return true;
-    });
+        if (_undo.Count == 0 && !Directory.Exists(_journalRoot))
+            return Task.CompletedTask;
+        return _worker.Run(() =>
+        {
+            _undo.Clear();
+            try { DeleteJournalDirectory(_journalRoot, Path.Combine(Paths.Data, "undo")); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { Paths.Log("Undo cache cleanup: " + error.Message); }
+            return true;
+        });
+    }
     internal static void DeleteJournalDirectory(string directory, string allowedRoot)
     {
-        if (Same(directory, allowedRoot) || !IsInside(directory, allowedRoot)) throw new IOException("撤销副本清理范围无效。");
+        if (Same(directory, allowedRoot) || !IsInside(directory, allowedRoot)) throw new IOException(I18n.T("error.undoCleanupInvalid"));
         if (!Directory.Exists(directory)) return;
         void Remove(string path)
         {
@@ -299,7 +304,7 @@ internal sealed class FileOperations : IDisposable
         string stem = folder ? Path.GetFileName(source) : Path.GetFileNameWithoutExtension(source);
         for (int index = 1; ; index++)
         {
-            string name = stem + (index == 1 ? " - 副本" : $" - 副本 ({index})") + extension;
+            string name = stem + (index == 1 ? I18n.T("error.copySuffix") : I18n.F("error.copySuffixIndexed", index)) + extension;
             if (!Exists(Path.Combine(target, name))) return name;
         }
     }
@@ -312,14 +317,24 @@ internal sealed class FileOperations : IDisposable
             void Add(string item)
             {
                 var attributes = File.GetAttributes(item);
-                hash.AppendData(Encoding.UTF8.GetBytes(Path.GetRelativePath(path, item) + ":" + (int)attributes + "\n"));
-                if ((attributes & FileAttributes.ReparsePoint) != 0) throw new IOException("不递归读取链接目录。");
+                bool hasMeta = AccessPolicy.TryReadMetadata(item, out var metadata);
+                bool directory = hasMeta ? metadata.IsDirectory : (attributes & FileAttributes.Directory) != 0;
+                uint rawAttributes = hasMeta ? metadata.Attributes : (uint)attributes;
+                var reparseKind = hasMeta
+                    ? metadata.ReparseKind
+                    : ((attributes & FileAttributes.ReparsePoint) != 0
+                        ? FolderTrail.Core.ReparseKind.UnsupportedLink
+                        : FolderTrail.Core.CloudPolicy.Classify(rawAttributes, 0, directory));
+
+                hash.AppendData(Encoding.UTF8.GetBytes(Path.GetRelativePath(path, item) + ":" + rawAttributes + "\n"));
+                if (reparseKind == FolderTrail.Core.ReparseKind.UnsupportedLink) throw new IOException(I18n.T("error.noRecursiveLink"));
+                if (reparseKind == FolderTrail.Core.ReparseKind.CloudPlaceholder) throw new IOException(I18n.T("error.noCloudPlaceholderRead"));
                 if (!contentOnly)
                 {
                     if (!FileChangeStamp.TryRead(item, out string stamp)) throw new NotSupportedException();
                     hash.AppendData(Encoding.UTF8.GetBytes(stamp + "\n"));
                 }
-                if (Directory.Exists(item))
+                if (directory)
                 {
                     foreach (string child in Directory.EnumerateFileSystemEntries(item).Order(StringComparer.OrdinalIgnoreCase)) Add(child);
                 }

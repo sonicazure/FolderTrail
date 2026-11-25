@@ -1,63 +1,132 @@
 # FolderTrail · 径览
 
-直接展开桌面文件夹的 Windows 小工具。当前为 **0.2.2 试用原型**，使用 C# / WPF 独立实现。
+[English](README.md) | [简体中文](README.zh-CN.md)
 
-## 当前范围
+**Stop opening five File Explorer windows just to grab one file from your desktop.**  
+**Right-drag any desktop folder, cascade through levels like a fan, preview PDFs/Office docs on the spot, and let go.**
 
-先用专门的测试资料验证四层目录、定向展开、回到上层继续浏览，以及打开文件后的路径恢复。
+---
 
-默认响应 `test-data/径览测试资料` 中的目录和测试入口。在设置里启用“桌面文件夹接入（试用）”并保存后，可展开桌面上的普通本地文件夹及文件夹快捷方式。网络目录、目录联接和云端占位内容暂不接入。
+## Picture This Everyday Windows Moment
 
-已加入复制、剪切、粘贴、移动、重命名、新建文件夹、回收站删除和 Ctrl+Z；使用 Windows 原生冲突与进度界面。发生同名替换时，先在程序自己的 data/undo 中保留用于撤销的副本；关闭整组或退出时清空此组记录。撤销目标被外部修改时先提示。无需重做功能。
+You are deep inside a document, a slide deck, or a code editor. All you need is **one PDF, one reference screenshot, or one client spreadsheet** buried four folders deep on your desktop.
 
-## 运行
+The traditional Windows ritual:
+> Minimize what you are doing → double-click Folder A → double-click Folder B → double-click Folder C → open three look-alike files until you find the right one → close four File Explorer windows blocking your screen → try to remember what you were writing.
 
-双击项目目录里的“启动径览”，或运行 `app/FolderTrail.exe`。独立便携包解压整个文件夹后，直接运行其中的 `FolderTrail.exe`；它不包含私有 SDK、个人设置、日志或测试过程数据。
+**Now try it with FolderTrail:**
 
-主窗口提供：
+### 1. One Flick, Four Levels Deep — Zero Explorer Clutter
+Hold **Right-Click** (or Middle-Click) on any desktop folder and flick in **any direction**—up, down, left, or right. A crisp, weightless panel glides out where your cursor already is. Hover over subfolders to cascade outward; if screen edge is tight, drag a panel's title bar or right-drag a subfolder to bend the trail in another direction. Grab your file, and the entire trail vanishes cleanly behind you.
 
-- **四层示例**：直接展开独立测试目录的四层结构。
-- **创建桌面测试入口**：创建或修复本软件的测试快捷方式；保留同名的其他入口，必要时另取名称。
-- **打开 / 恢复测试目录**：首次打开第一层；打开文件自动隐藏后，再次使用会恢复路径。
-- 悬停/长按时间、列表/四列网格、系统/浅色/深色和动画设置。
+### 2. Instant Native Preview + Multi-Window Reference Pinning
+Not sure whether `Proposal_v3_final.pdf` or `Proposal_v4_rev2.pdf` has the chart you need? Hover over it and tap **`Space`** (or Middle-Click). Images, source code, plain text, **native Windows PDF / Word / PowerPoint / Excel previews**, and shell thumbnails appear instantly—without launching heavy apps.  
+Need to read two PDFs and a screenshot while writing? Click the **Pin** icon on any preview to detach it as a **standalone, resizable, draggable floating window** (ordinary desktop level or Always on Top). Keep up to 10 reference windows open side-by-side—no more Alt+Tab tennis.
 
-默认悬停 500ms、长按 400ms。手势启用后，在文件夹条目上停住长按，看到没有文字与底板的粗箭头后向四周拖动；达到门槛就展开，跨到原图标另一侧可改向。手势中 Esc 取消并保留之前的层级；正常浏览中 Esc 或点击其他应用则关闭整组并重置。
+### 3. Hands-On-Keyboard Instant Filtering
+A folder with 200 files? Don't scroll. Just **start typing** while a panel is open—FolderTrail filters live by filename (plus Chinese Pinyin initials for CJK filenames). Hit **`Enter`** to open, **`Backspace`** to peel back one level, or **`Alt + Space`** (Global Recall) to stash your entire open trail out of the way and summon it back in place whenever you need it.
 
-文件双击或 Enter 使用外部默认程序打开。单击选中；Ctrl/Shift 多选，Ctrl+A 全选。列表文件名省略时可悬停查看全名。鼠标移回上层不会自动关闭后面的面板。
+### 4. Tidy Up on the Fly — With Fearless `Ctrl + Z`
+Drag files directly into subfolders, or drop them between items to **save your own persistent manual order** without messing up Windows Explorer's view. Rename inline with **`F2`**, create folders, copy/cut/paste, or recycle using **Windows' native conflict & progress dialogs**—and hit **`Ctrl + Z`** to undo both file operations and manual reordering together.
 
-关闭主窗口会隐藏到托盘；可在托盘或主窗口选择“退出径览”。
+> **100% Portable · Zero Registry Writes · Zero Third-Party NuGet Dependencies**  
+> Built cleanly with pure C# / WPF (.NET 10) and native Win32/Shell interop. Drop it in a folder, run it, delete the folder whenever you want—it leaves nothing behind.
 
-拖动默认移动，Ctrl 明确复制。普通立即拖动与停住长按后的定向手势分开处理。拖到桌面空白处或桌面文件夹时，由本程序执行，纳入 Ctrl+Z；拖到其他应用时交给目标应用处理，工具内暂不保证能够撤销这类外部操作。
+---
 
-右键为常用菜单，“更多系统操作”提供 Windows 原有菜单。文件操作期间暂时取消面板置顶，让系统进度和冲突提示可以显示在前面。
+## 30-Second Quick Start
 
-拖到条目边缘，虚线表示实际插入位置；放下后为该文件夹保存手动排列顺序，重开程序也可保留。拖到文件夹中央则移入其中。默认仍将文件夹排在文件前；每层“⋯ → 排序方式”可切回文件名、修改时间等自动排序。Ctrl+Z 一并撤销文件操作和本次排列变化。手动顺序存储在程序自己的 data/settings.json，不改资源管理器的排列设置。
+1. **Launch `FolderTrail.exe`** — Choose your preferred view (List or 4-column Icon Grid), theme, and language in Settings. Close the Settings window and FolderTrail stays quietly in the system tray.
+2. **Pull out a desktop folder** — Hold **Right-Click** on any local folder (or folder shortcut) on your desktop, slide slightly in any direction, and release.
+3. **Glide through the trail**:
+   - **Hover** a subfolder to cascade to the next level (hover-corridor protection prevents accidental closes when moving diagonally).
+   - **Right-drag** a subfolder inside a panel, or **Left-drag a panel's title bar**, to choose/change its expand direction.
+   - **Hover + `Space`** (or Middle-Click) to Quick Preview; click the **Pin** button to keep previews floating on your desktop.
+   - **Just type** to filter; **`F2`** to inline rename; **`Backspace`** to collapse the deepest level; **`Esc`** to cancel/dismiss.
 
-设置控制台采用跟随系统的分组界面和固定底部操作区；Ctrl+S 保存，修改长按等非布局设置会保留已有目录位置。多选拖动固定使用起按时选中的文件，刷新期间保留最新选择、滚动和键盘焦点。
+### Essential Shortcuts
 
-## 文件位置与清理
+| Action | Shortcut / Gesture |
+| --- | --- |
+| Expand desktop folder | Right-drag (or Middle-drag / Both — configurable) |
+| Choose subfolder direction | Right-drag subfolder / Left-drag title bar / `Hover + Alt + Arrow` |
+| Quick Preview | `Hover + Space` or Middle-Click |
+| Pin panel (Desktop → Topmost → Unpin) | `Ctrl + P` or click Pin icon (Right-click Pin to unpin) |
+| Instant filter | Just start typing (`Esc` to clear) |
+| Global Recall (stash / restore trail) | `Alt + Space` (enable in Settings) |
+| Collapse deepest level | `Backspace` |
+| Open file / enter folder | `Enter` or `→` |
+| Inline rename | `F2` |
+| Recycle / Undo | `Delete` / `Ctrl + Z` |
+| Cancel gesture / close preview / dismiss | `Esc` |
 
-- `src/`：源代码；`tests/`：核心状态和定位检查。
-- `docs/`：需求、验收和实现状态。
-- `test-data/`：只用于本项目的测试资料，首次运行创建，不覆盖已有同名文件；删除其中的文件后不在重启时重新生成，若整个测试资料根目录被删除则重新建立示例。
-- `app/`：自带运行环境的程序；配置、诊断和缓存位于 `app/data/`。
-- `.tools/`：项目私有开发工具，不修改全局环境变量。
-- `artifacts/`：编译/检查记录。
+---
 
-退出后可删除桌面的“FolderTrail 测试入口”，再删除整个项目文件夹；没有开机自启、系统菜单或注册表集成需要卸载。若以后向测试目录放入了自己的资料，删除前先取出。
+## Why FolderTrail
 
-## 构建
+- **Four Fluid Gesture Skins & Three Color Tones**: Choose between *Orbital Arc*, *Glass Dew*, *Hollow Halo*, and *Tidal Bow* paired with *Aqua*, *Amber*, and *Mist* palettes—adapting seamlessly to Windows Light & Dark mode.
+- **High-Refresh Smoothness**: Monitor-refresh-aware animations (60–144 Hz), background directory prefetching, virtualized list & 4-column grid panels, and flicker-free native PDF/Office preview resizing.
+- **Thoughtful Cloud & Link Safety**: Hydrated cloud-sync folders (e.g., synced OneDrive) work smoothly; unhydrated cloud placeholders are clearly badged and never forcibly downloaded by previews.
+- **Clean Launch at Sign-In**: Optional silent startup uses a plain `.lnk` shortcut in your user `Startup` folder only—zero registry keys, removed immediately when toggled off.
 
-在项目目录运行 `build.ps1 -Publish`，使用 `.tools/dotnet` 的私有 SDK 执行核心检查并发布。程序目标为 .NET 10 Windows，发布包自带运行环境。开发工具不包含在可交付的 `app/` 内。
+---
 
-运行 `package.ps1 -Verify` 可生成隔离便携包，并在复制后的独立目录中核对测试资料位置和窗口行为。图标资源的生成脚本位于 `tools/generate-icon.ps1`。
+## 10 Built-In Languages
 
-当前验证范围和未完成的实鼠标回归见 [开发与测试记录](docs/开发与测试记录.md)。
-第一次体验可按 [原型体验验收](docs/原型体验验收.md) 操作，先检查四层浏览、改向与返回是否顺手。
+FolderTrail ships with **10 interface languages** inside the single executable (zero external locale folders to manage). By default it follows your Windows UI language automatically, and you can hot-switch instantly under **Settings → General → Language**:
 
-## 参考来源
+`简体中文` · `繁體中文` · `English` · `日本語` · `한국어` · `Español` · `Français` · `Deutsch` · `Português (Brasil)` · `Русский`
 
-- [Folder Peek](https://github.com/7nicetoseeu/Folder-Peek)：多层展开与文件取用的交互参考。
-- [Hover Folder Expander](https://github.com/huahai0202/HoverFolderExpander)：悬停、快捷方式和缓存等能力的交互参考。
+---
 
-本项目按需求独立重写，未复制这两个项目的源码。尚未公开发布到 GitHub。
+## Download & Quick Start
+
+Head to the **[Releases](../../releases)** page and pick the package that fits you:
+
+| Package | Size | Requirements | Best For |
+| --- | --- | --- | --- |
+| `FolderTrail-*-win-x64-standalone.zip` | ~59 MB | Windows 10 / 11 (x64) | **Zero setup** — single self-contained `.exe`, includes .NET 10 runtime |
+| `FolderTrail-*-win-x64-framework-dependent.zip` | **< 1 MB** | Windows 10 / 11 (x64) + [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) | Minimal download footprint |
+
+All release archives include `SHA256SUMS.txt` generated directly by GitHub Actions.
+
+### SmartScreen & Antivirus Note
+- Because FolderTrail is an independent open-source project without an expensive commercial code-signing certificate, Windows SmartScreen may show an *"Unknown publisher"* prompt on first run (click **More info → Run anyway**).
+- FolderTrail installs standard Windows low-level mouse/keyboard hooks (`WH_MOUSE_LL` / `WH_KEYBOARD_LL`) solely to detect desktop folder drag gestures and shortcuts locally. All source code is open and verifiable, and official binaries are built transparently via GitHub Actions.
+
+### Scope & Current Boundaries
+- **OS**: Windows 10 / Windows 11 (64-bit).
+- **Supported targets**: Local desktop folders, folder shortcuts (`.lnk`), and locally synced cloud folders.
+- **Out of scope by design**: Network shares (UNC), directory junctions/symlinks, unhydrated cloud-only directories, and drag triggers inside Windows File Explorer windows (Explorer keeps its own native mouse behavior).
+
+---
+
+## Build from Source
+
+Requirements: **Windows 10/11** and **.NET 10 SDK**.
+
+```powershell
+# Run core unit checks and build Release
+.\build.ps1
+
+# Publish standalone single-file app to ./app/FolderTrail.exe
+.\build.ps1 -Publish
+
+# Or publish lightweight (< 1 MB) framework-dependent single-file app
+.\build.ps1 -Publish -FrameworkDependent
+
+# Run full automated WPF window interaction checks & Shell file-operation checks
+.\check-source.ps1 -Mode Window
+.\check-source.ps1 -Mode Shell
+
+# Build and verify an isolated portable zip archive
+.\package.ps1 -Verify
+```
+
+---
+
+## Acknowledgements & License
+
+Interaction inspiration was drawn from [Folder Peek](https://github.com/7nicetoseeu/Folder-Peek) and [Hover Folder Expander](https://github.com/huahai0202/HoverFolderExpander). FolderTrail is independently designed and written from scratch with zero copied source code.
+
+Released under the [MIT License](LICENSE).
