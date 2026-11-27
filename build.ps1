@@ -65,7 +65,6 @@ try {
             '--self-contained', $selfContained,
             '-p:PublishSingleFile=true',
             '-p:EnableSingleFileAnalyzer=false',
-            '-p:EnableCompressionInSingleFile=true',
             '-p:DebugType=none',
             '-p:DebugSymbols=false',
             '-o', $appDir,
@@ -73,6 +72,7 @@ try {
         )
         if (-not $FrameworkDependent) {
             $publishArgs += '-p:IncludeNativeLibrariesForSelfExtract=true'
+            $publishArgs += '-p:EnableCompressionInSingleFile=true'
         }
         & $dotnetExe @publishArgs
         if ($LASTEXITCODE -ne 0) { throw '发布未完成。' }
