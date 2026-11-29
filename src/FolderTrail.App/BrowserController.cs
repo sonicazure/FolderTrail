@@ -12,6 +12,7 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
+using Microsoft.Win32;
 using FolderTrail.Core;
 using ExpandDirection = FolderTrail.Core.ExpandDirection;
 
@@ -62,6 +63,11 @@ internal sealed partial class BrowserController : IDisposable
     private ScreenPoint _watchdogLastCursor;
     private long _watchdogCursorMovedAt;
     private long _lastHookReinstallAt;
+    private long _lastTickAt;
+    private long _lastUiStallAt;
+    private long _lastUiStallGapMs;
+    private bool _sessionLocked;
+    private bool _powerSuspended;
     private PanelCandidate? _candidate;
     private Hold? _hold;
     private HeaderDrag? _headerDrag;
@@ -291,11 +297,57 @@ internal sealed partial class BrowserController : IDisposable
         _lastRootPath = preferences.LastRootPath;
         _hooks = new InputHooks(MouseInput, HandleGlobalKeyDown, () => _windows.Count > 0 || _hold != null || _headerDrag != null || _pendingDesktopPress != null);
         _watchdogLastCursor = Native.Cursor();
+        _lastTickAt = Environment.TickCount64;
         _timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(50) };
         _timer.Tick += Tick; _timer.Start();
         _diagnosticTimer.Tick += (_, _) => { _diagnosticTimer.Stop(); WriteDiagnostics(); };
         _saveRootTimer.Tick += (_, _) => { _saveRootTimer.Stop(); if (!_disposed && !_checking && Paths.CheckBase == null) _ = _preferences.SaveSnapshotBackgroundAsync(); };
+        SystemEvents.SessionSwitch += OnSessionSwitch;
+        SystemEvents.PowerModeChanged += OnPowerModeChanged;
         Application.Current?.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(WarmUpHint));
+    }
+
+    private void OnSessionSwitch(object sender, SessionSwitchEventArgs args)
+    {
+        if (_disposed || _checking) return;
+        if (args.Reason is SessionSwitchReason.SessionLock or SessionSwitchReason.ConsoleDisconnect or SessionSwitchReason.RemoteDisconnect)
+        {
+            _sessionLocked = true;
+        }
+        else if (args.Reason is SessionSwitchReason.SessionUnlock or SessionSwitchReason.ConsoleConnect or SessionSwitchReason.RemoteConnect)
+        {
+            _sessionLocked = false;
+            DispatchUi(() => ReinstallHooksProactively("session-unlock"));
+        }
+    }
+
+    private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs args)
+    {
+        if (_disposed || _checking) return;
+        if (args.Mode == PowerModes.Suspend)
+        {
+            _powerSuspended = true;
+        }
+        else if (args.Mode == PowerModes.Resume)
+        {
+            _powerSuspended = false;
+            DispatchUi(() => ReinstallHooksProactively("power-resume"));
+        }
+    }
+
+    private void ReinstallHooksProactively(string reason)
+    {
+        if (_disposed || _checking) return;
+        long now = Environment.TickCount64;
+        _lastHookReinstallAt = now;
+        if (_hooks.Reinstall())
+        {
+            _swallowedDesktopRightDown = false;
+            _swallowedDesktopMiddleDown = false;
+            _suppressSyntheticClickOnRelease = false;
+            _pendingDesktopPress = null;
+            Paths.Log($"Watchdog reinstalled hooks (reason={reason}, count={_hooks.ReinstallCount}).");
+        }
     }
 
     private bool HandleGlobalKeyDown(uint vk)
@@ -467,6 +519,11 @@ internal sealed partial class BrowserController : IDisposable
     private void CheckHookHealth(ScreenPoint cursor, long now)
     {
         if (_checking || _disposed) return;
+        if (_sessionLocked || _powerSuspended)
+        {
+            _hooks.TouchActivity(cursor);
+            return;
+        }
         if (Distance(_watchdogLastCursor, cursor) >= 3)
         {
             _watchdogLastCursor = cursor;
@@ -475,10 +532,17 @@ internal sealed partial class BrowserController : IDisposable
         if (_watchdogCursorMovedAt == 0 || now - _watchdogCursorMovedAt > 2500) return;
         if (now - _lastHookReinstallAt < 2000) return;
         // If real OS cursor moves (>= 8px away from last hook report) while WH_MOUSE_LL stays silent for 600ms,
-        // Windows has silently evicted our low-level hook; seamlessly reinstall it before the user notices.
+        // verify it is not simply UIPI blocking delivery over an elevated foreground app before reinstalling.
         bool cursorDiverged = !_hooks.HasHookPoint || Distance(_hooks.LastHookPoint, cursor) >= 8;
         if (cursorDiverged && now - _hooks.LastMouseEventTick >= 600)
         {
+            if (Native.IsForegroundElevated())
+            {
+                _hooks.TouchActivity(cursor);
+                return;
+            }
+            long silentMs = now - _hooks.LastMouseEventTick;
+            long recentStallMs = now - _lastUiStallAt <= 15000 ? _lastUiStallGapMs : 0;
             _lastHookReinstallAt = now;
             if (_hooks.Reinstall())
             {
@@ -486,7 +550,7 @@ internal sealed partial class BrowserController : IDisposable
                 _swallowedDesktopMiddleDown = false;
                 _suppressSyntheticClickOnRelease = false;
                 _pendingDesktopPress = null;
-                Paths.Log($"Watchdog detected silent hook eviction and reinstalled hooks (count={_hooks.ReinstallCount}).");
+                Paths.Log($"Watchdog reinstalled hooks (reason=eviction, count={_hooks.ReinstallCount}, silentMs={silentMs}, recentUiStallMs={recentStallMs}, fg={Native.DescribeForegroundWindow()}).");
             }
         }
     }
@@ -628,6 +692,13 @@ internal sealed partial class BrowserController : IDisposable
     {
         if (_disposed || _checking) return;
         long now = Environment.TickCount64;
+        long tickGap = _lastTickAt > 0 ? now - _lastTickAt : 0;
+        _lastTickAt = now;
+        if (tickGap >= 280)
+        {
+            _lastUiStallAt = now;
+            _lastUiStallGapMs = tickGap;
+        }
         var cursor = Native.Cursor();
         CheckHookHealth(cursor, now);
         PruneStaleMenus();
@@ -691,7 +762,7 @@ internal sealed partial class BrowserController : IDisposable
 
     private nint DesktopTriggerViewAt(ScreenPoint point)
         => !_desktopHoverPaused && !_preferences.TestOnly && !Native.ModifiersDown && !InsidePanelsFast(point)
-            ? Native.DesktopListViewAt(point) : 0;
+            ? Native.DesktopListViewAtFast(point) : 0;
 
     private async void BeginDesktopPress(ScreenPoint downPoint, int generation, GestureButton button)
     {
@@ -2080,6 +2151,6 @@ internal sealed partial class BrowserController : IDisposable
     }
     public void Dispose()
     {
-        _disposed = true; _activeTrayMenu = null; _timer.Stop(); _diagnosticTimer.Stop(); _saveRootTimer.Stop(); _hooks.Dispose(); CloseHint(); _hintPool?.DisposeWindow(); _hintPool = null; ClosePreview(); CloseAllPinnedPreviews(); _desktopTip?.Close(); CloseWindowsFrom(0); _session.Dismiss(); _files.Dispose(); WriteDiagnostics();
+        _disposed = true; _activeTrayMenu = null; SystemEvents.SessionSwitch -= OnSessionSwitch; SystemEvents.PowerModeChanged -= OnPowerModeChanged; _timer.Stop(); _diagnosticTimer.Stop(); _saveRootTimer.Stop(); _hooks.Dispose(); CloseHint(); _hintPool?.DisposeWindow(); _hintPool = null; ClosePreview(); CloseAllPinnedPreviews(); _desktopTip?.Close(); CloseWindowsFrom(0); _session.Dismiss(); _files.Dispose(); WriteDiagnostics();
     }
 }

@@ -81,6 +81,8 @@ internal static class Native
     [DllImport("user32.dll")] internal static extern bool UnhookWindowsHookEx(nint hook);
     [DllImport("user32.dll")] internal static extern nint CallNextHookEx(nint hook, int code, nint message, nint data);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] internal static extern nint GetModuleHandle(string? name);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern nint OpenProcess(uint desiredAccess, bool inheritHandle, uint processId);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool CloseHandle(nint handle);
     [DllImport("user32.dll")] private static extern bool SetWindowPos(nint window, nint insertAfter, int x, int y, int width, int height, uint flags);
     [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(nint window, int attribute, ref int value, int size);
     [DllImport("imm32.dll")] private static extern nint ImmGetContext(nint window);
@@ -236,6 +238,55 @@ internal static class Native
         return 0;
     }
 
+    internal static nint DesktopListViewAtFast(ScreenPoint point)
+    {
+        // Fast zero-IPC reject: if the foreground window is an ordinary opaque external app covering this point,
+        // skip cross-process WindowFromPoint (which sends synchronous WM_NCHITTEST and can stall WH_MOUSE_LL past 300ms).
+        nint fg = GetForegroundWindow();
+        if (fg != 0 && IsWindowVisible(fg) && !IsIconic(fg) && !IsOwnWindow(fg))
+        {
+            long ex = GetWindowLongPtr(fg, -20).ToInt64();
+            const long layeredOrTransparent = 0x00080000L | 0x00000020L; // WS_EX_LAYERED | WS_EX_TRANSPARENT
+            if ((ex & layeredOrTransparent) == 0 && GetWindowRect(fg, out var rect))
+            {
+                const int pad = 2;
+                if (point.X >= rect.Left + pad && point.X < rect.Right - pad
+                    && point.Y >= rect.Top + pad && point.Y < rect.Bottom - pad)
+                {
+                    string fgClass = Class(fg);
+                    if (!IsDesktopOrShellClass(fgClass))
+                        return 0;
+                }
+            }
+        }
+        return DesktopListViewAt(point);
+    }
+
+    internal static bool IsForegroundElevated()
+    {
+        nint fg = GetForegroundWindow();
+        if (fg == 0) return false;
+        GetWindowThreadProcessId(fg, out uint pid);
+        if (pid == 0 || pid == (uint)Environment.ProcessId) return false;
+        const uint processQueryLimitedInfo = 0x1000;
+        nint handle = OpenProcess(processQueryLimitedInfo, false, pid);
+        if (handle != 0)
+        {
+            CloseHandle(handle);
+            return false;
+        }
+        // ERROR_ACCESS_DENIED (5) indicates a higher-integrity / protected process where UIPI blocks non-elevated WH_MOUSE_LL.
+        return Marshal.GetLastWin32Error() == 5;
+    }
+
+    internal static string DescribeForegroundWindow()
+    {
+        nint fg = GetForegroundWindow();
+        if (fg == 0) return "<none>";
+        GetWindowThreadProcessId(fg, out uint pid);
+        return $"{Class(fg)}(pid={pid},elevated={IsForegroundElevated()})";
+    }
+
     internal static bool IsDesktop(ScreenPoint point) => DesktopListViewAt(point) != 0;
     internal static bool IsOurs(ScreenPoint point)
     {
@@ -377,6 +428,13 @@ internal sealed class InputHooks : IDisposable
             PhysicalRightDown = false;
         if (allowMiddleSync && PhysicalMiddleDown && !Native.MiddleButtonDown)
             PhysicalMiddleDown = false;
+    }
+
+    internal void TouchActivity(ScreenPoint point)
+    {
+        _lastMouseEventTick = Environment.TickCount64;
+        _lastHookPoint = point;
+        _hasHookPoint = true;
     }
 
     internal void ForceClearPhysicalButtons()
