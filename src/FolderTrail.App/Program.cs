@@ -15,7 +15,7 @@ namespace FolderTrail;
 
 internal static class Program
 {
-    internal static string Version => typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "1.5.5";
+    internal static string Version => typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "1.7.0";
     internal static bool UiCheck => Array.IndexOf(Environment.GetCommandLineArgs(), "--ui-check") >= 0 || File.Exists(Path.Combine(Paths.Data, "ui-check.marker"));
 
     [STAThread]
