@@ -27,6 +27,7 @@ internal sealed partial class BrowserController
         void Check(string name, bool condition) { checks.Add(new { name, passed = condition }); if (!condition) throw new InvalidOperationException(name); }
         try
         {
+            await RunDesktopGestureChecksAsync(Check);
             if (Application.Current.MainWindow is LauncherWindow launcher)
             {
                 string beforeConsoleTheme = Palette.Theme, beforeConsoleTone = Palette.Tone;
@@ -516,6 +517,7 @@ internal sealed partial class BrowserController
                 // Pointer leave auto-hide checks
                 _preferences.AutoHideMilliseconds = 1000;
                 OpenFromLauncher(); await _windows[0].Ready;
+                await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
                 var outsidePoint = new ScreenPoint(-9999, -9999);
                 var insidePoint = _windows[0].ScreenBounds.Center;
                 Check("1.3 auto-hide records leave timestamp without closing prematurely", !EvaluateAutoHideAt(outsidePoint, 10000) && _windows.Count == 1);
@@ -599,8 +601,6 @@ internal sealed partial class BrowserController
                 _editing = true;
                 HealOrphanedStates(Environment.TickCount64);
                 Check("1.5.1 watchdog clears orphaned inline-edit lock even while panels are open", !_editing);
-                int beforeReinstall = _hooks.ReinstallCount;
-                Check("1.5.1 InputHooks cleanly reinstalls low-level hooks on demand", _hooks.Reinstall() && _hooks.ReinstallCount == beforeReinstall + 1);
                 // 1.5.5 regression: panel interactive bounds exclude transparent shadow margin so adjacent desktop icons never leak right-drags
                 var shadowMarginPt = new ScreenPoint(_windows[0].ScreenBounds.X + 2, _windows[0].ScreenBounds.Center.Y);
                 Check("1.5.5 transparent shadow border around PanelWindow is excluded from InsidePanels hit cache",
@@ -833,6 +833,81 @@ internal sealed partial class BrowserController
         }
         return error == null;
     }
+    private async Task RunDesktopGestureChecksAsync(Action<string, bool> check)
+    {
+        int originalDelay = PanelWindow.CheckReadDelayMilliseconds;
+        int originalAutoHide = _preferences.AutoHideMilliseconds;
+        try
+        {
+            check("desktop list and shell view route right presses by the window under the pointer",
+                Native.IsDesktopListHit("SysListView32", "WorkerW") && Native.IsDesktopListHit("SHELLDLL_DefView", "Progman"));
+            check("ordinary application list views and overlay windows keep their own right press",
+                !Native.IsDesktopListHit("SysListView32", "CabinetWClass") && !Native.IsDesktopListHit("Button", "WorkerW"));
+            check("a confirmed non-folder gives a held right button back to Windows",
+                !CanArmDesktopHold(null, false, false, out var handBack) && handBack);
+            check("an unresolved hit timeout cannot start a native drag",
+                !CanArmDesktopHold(null, true, false, out handBack) && !handBack);
+            var cursor = Native.Cursor();
+            int before = _hooks.ReinstallCount;
+            long endOfIdle = _hooks.LastMouseEventTick + 61000;
+            _pendingDesktopPress = new PendingDesktopPress { Button = GestureButton.Right, Since = endOfIdle };
+            CheckHookHealth(cursor, endOfIdle, () => true);
+            check("idle mouse recovery never interrupts a pending desktop press", _hooks.ReinstallCount == before);
+            _pendingDesktopPress = null;
+            CheckHookHealth(cursor, endOfIdle, () => false);
+            check("idle mouse recovery respects a blocked input desktop", _hooks.ReinstallCount == before);
+            endOfIdle += 2500;
+            CheckHookHealth(cursor, endOfIdle, () => true);
+            check("mouse hook registration rebases the cursor and awaits a real callback",
+                _hooks.ReinstallCount == before + 1
+                && _hooks.LastHookPoint == cursor && _hooks.AwaitingMouseCallback);
+            CheckHookHealth(cursor, endOfIdle + 2500, () => true);
+            CheckHookHealth(cursor, endOfIdle + 61000, () => true);
+            check("one idle interval cannot repeatedly reinstall a still-unconfirmed mouse hook", _hooks.ReinstallCount == before + 1);
+            check("session recovery reinstalls both input hooks", _hooks.Reinstall(cursor, includeKeyboard: true));
+
+            var anchor = new ScreenRect(300, 240, 48, 48);
+            var press = new PendingDesktopPress { Button = GestureButton.Right, Generation = ++_desktopPressGeneration,
+                Down = anchor.Center, Since = Environment.TickCount64, ReleasedAfterDrag = true,
+                ReleasedPoint = new(anchor.Center.X + 32 * Native.Scale, anchor.Center.Y) };
+            _pendingDesktopPress = press;
+            HealOrphanedStates(press.Since + 700);
+            check("a confirmed right drag survives a 700ms delay in delivering the hit result",
+                ReferenceEquals(_pendingDesktopPress, press));
+            _pendingDesktopPress = null;
+            PanelWindow.CheckReadDelayMilliseconds = 150;
+            _preferences.AutoHideMilliseconds = 700;
+            OpenReleasedDesktopDrag(press, new DesktopHit(Paths.DemoRoot, anchor, anchor));
+            var panel = _windows.Single();
+            check("a delayed outside click from an older gesture cannot close the new root",
+                OutsidePressStillApplies(panel, press.Generation) && !OutsidePressStillApplies(panel, press.Generation - 1));
+            check("the released drag shows its root before enumeration completes",
+                panel.IsVisible && panel.Opacity > 0 && !panel.Ready.IsCompleted && FileOperations.Same(panel.State.Path, Paths.DemoRoot));
+            var outside = new ScreenPoint(-9999, -9999);
+            if (!panel.HasPresentedContent)
+                check("auto-hide ignores time before the first rendered frame",
+                    !EvaluateAutoHideAt(outside, 1000) && !EvaluateAutoHideAt(outside, 2000) && _leaveSince == 0);
+            await Task.Delay(2050);
+            check("the first frame appears while the folder read is still pending after two seconds",
+                panel.HasPresentedContent && panel.Opacity >= .99 && !panel.Ready.IsCompleted);
+            check("700ms auto-hide leaves the loading panel open while the pointer stays inside",
+                !EvaluateAutoHideAt(panel.CardBounds.Center, 3100) && !EvaluateAutoHideAt(panel.CardBounds.Center, 4100));
+            PanelWindow.CheckReadDelayMilliseconds = 0;
+            await panel.Ready.WaitAsync(TimeSpan.FromSeconds(5));
+            check("the original visible panel receives the folder contents", _windows.Count == 1
+                && ReferenceEquals(_windows[0], panel) && panel.EntryCount > 0);
+            check("700ms auto-hide still closes the rendered panel after the pointer leaves",
+                !EvaluateAutoHideAt(outside, 4200) && EvaluateAutoHideAt(outside, 4900));
+        }
+        finally
+        {
+            _pendingDesktopPress = null;
+            PanelWindow.CheckReadDelayMilliseconds = originalDelay;
+            _preferences.AutoHideMilliseconds = originalAutoHide;
+            Dismiss(immediate: true);
+        }
+    }
+
     private void ExportPreview(string name)
     {
         if (_windows.Count == 0) return;

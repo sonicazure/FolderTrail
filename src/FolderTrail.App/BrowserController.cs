@@ -63,6 +63,7 @@ internal sealed partial class BrowserController : IDisposable
     private ScreenPoint _watchdogLastCursor;
     private long _watchdogCursorMovedAt;
     private long _lastHookReinstallAt;
+    private long _hookRetryInterval = 2000;
     private long _lastTickAt;
     private long _lastUiStallAt;
     private long _lastUiStallGapMs;
@@ -259,6 +260,7 @@ internal sealed partial class BrowserController : IDisposable
     }
     private sealed class Hold
     {
+        internal int DesktopGeneration;
         internal PanelWindow? Parent;
         internal required string Path;
         internal string? SourceEntryPath;
@@ -338,10 +340,14 @@ internal sealed partial class BrowserController : IDisposable
     private void ReinstallHooksProactively(string reason)
     {
         if (_disposed || _checking) return;
-        long now = Environment.TickCount64;
-        _lastHookReinstallAt = now;
-        if (_hooks.Reinstall())
+        var cursor = Native.Cursor();
+        _watchdogLastCursor = cursor;
+        _watchdogCursorMovedAt = 0;
+        _lastHookReinstallAt = Environment.TickCount64;
+        _hookRetryInterval = 2000;
+        if (_hooks.Reinstall(cursor, includeKeyboard: true))
         {
+            ++_desktopPressGeneration;
             _swallowedDesktopRightDown = false;
             _swallowedDesktopMiddleDown = false;
             _suppressSyntheticClickOnRelease = false;
@@ -353,6 +359,13 @@ internal sealed partial class BrowserController : IDisposable
     private bool HandleGlobalKeyDown(uint vk)
     {
         if (_disposed || _checking) return false;
+        if (vk == 0x1B && _pendingDesktopPress is { ReleasedAfterDrag: true } pending)
+        {
+            Paths.TraceInput($"Gesture {pending.Generation}: cancelled by Escape during hit test.");
+            _pendingDesktopPress = null;
+            ++_desktopPressGeneration;
+            return true;
+        }
 
         // 0. Non-activating tray menu closes cleanly on Esc without stealing taskbar overflow focus.
         if (vk == 0x1B && _activeTrayMenu is { } trayMenu)
@@ -516,52 +529,48 @@ internal sealed partial class BrowserController : IDisposable
         return false;
     }
 
-    private void CheckHookHealth(ScreenPoint cursor, long now)
+    private static bool CanRefreshMouseHook()
+        => !Native.PrimaryButtonDown && !Native.SecondaryButtonDown && !Native.MiddleButtonDown && !Native.IsForegroundElevated();
+
+    private void CheckHookHealth(ScreenPoint cursor, long now, Func<bool> canRefresh)
     {
-        if (_checking || _disposed) return;
-        if (_sessionLocked || _powerSuspended)
-        {
-            _hooks.TouchActivity(cursor);
-            return;
-        }
+        if (_disposed || _sessionLocked || _powerSuspended) return;
         if (Distance(_watchdogLastCursor, cursor) >= 3)
         {
             _watchdogLastCursor = cursor;
             _watchdogCursorMovedAt = now;
         }
-        if (_watchdogCursorMovedAt == 0 || now - _watchdogCursorMovedAt > 2500) return;
-        if (now - _lastHookReinstallAt < 2000) return;
-        // If real OS cursor moves (>= 8px away from last hook report) while WH_MOUSE_LL stays silent for 600ms,
-        // verify it is not simply UIPI blocking delivery over an elevated foreground app before reinstalling.
-        bool cursorDiverged = !_hooks.HasHookPoint || Distance(_hooks.LastHookPoint, cursor) >= 8;
-        if (cursorDiverged && now - _hooks.LastMouseEventTick >= 600)
+        if (!_hooks.AwaitingMouseCallback) _hookRetryInterval = 2000;
+        if (now - _lastHookReinstallAt < _hookRetryInterval) return;
+        long silentMs = now - _hooks.LastMouseEventTick;
+        // Refresh once during prolonged quiet, before a stationary first click can be lost.
+        bool idleRefresh = silentMs >= 60000 && !_hooks.AwaitingMouseCallback;
+        bool missedMovement = _watchdogCursorMovedAt != 0 && now - _watchdogCursorMovedAt <= 2500
+            && silentMs >= 600 && Distance(_hooks.LastHookPoint, cursor) >= 8;
+        if (!idleRefresh && !missedMovement) return;
+        if (_busy || _dragging || _hold != null || _headerDrag != null || _pendingDesktopPress != null
+            || _swallowedDesktopRightDown || _swallowedDesktopMiddleDown) return;
+        _lastHookReinstallAt = now;
+        if (!canRefresh()) return;
+        _watchdogCursorMovedAt = 0;
+        _watchdogLastCursor = cursor;
+        if (_hooks.AwaitingMouseCallback)
+            _hookRetryInterval = Math.Min(30000, 2 * _hookRetryInterval);
+        if (_hooks.Reinstall(cursor, includeKeyboard: false))
         {
-            if (Native.IsForegroundElevated())
-            {
-                _hooks.TouchActivity(cursor);
-                return;
-            }
-            long silentMs = now - _hooks.LastMouseEventTick;
             long recentStallMs = now - _lastUiStallAt <= 15000 ? _lastUiStallGapMs : 0;
-            _lastHookReinstallAt = now;
-            if (_hooks.Reinstall())
-            {
-                _swallowedDesktopRightDown = false;
-                _swallowedDesktopMiddleDown = false;
-                _suppressSyntheticClickOnRelease = false;
-                _pendingDesktopPress = null;
-                Paths.Log($"Watchdog reinstalled hooks (reason=eviction, count={_hooks.ReinstallCount}, silentMs={silentMs}, recentUiStallMs={recentStallMs}, fg={Native.DescribeForegroundWindow()}).");
-            }
+            Paths.TraceInput($"Mouse hook {_hooks.ReinstallCount} registered; reason={(missedMovement ? "unreported-movement" : "idle")}, silentMs={silentMs}, recentUiStallMs={recentStallMs}; awaiting input.");
         }
     }
 
-    private void HandBackSwallowedRightPress(ScreenPoint downPoint, int generation)
+    private void HandBackSwallowedRightPress(ScreenPoint downPoint, int generation, string reason)
     {
         if (!_swallowedDesktopRightDown || generation != _desktopPressGeneration) return;
         if (!Pinned && _session.Visibility == SessionVisibility.Visible && !InsidePanels(downPoint) && !Native.IsOurs(downPoint))
             Dismiss(suppressHoverAtRoot: false, immediate: true);
         _swallowedDesktopRightDown = false;
         if (!_hooks.PhysicalRightDown || Native.DesktopListViewAt(Native.Cursor()) != _swallowedRightView) return;
+        Paths.TraceInput($"Gesture {generation}: native right down handed back ({reason}).");
         Native.SendSecondaryButton(down: true);
         // Guard against the narrow race where physical WM_RBUTTONUP arrived right while handing back DOWN:
         // always close the pair so Windows never gets stuck with a logical orphan RIGHTDOWN.
@@ -575,6 +584,7 @@ internal sealed partial class BrowserController : IDisposable
             || Pinned
             || _session.Visibility != SessionVisibility.Visible
             || _windows.Count == 0
+            || !_windows[0].HasPresentedContent
             || InteractionPaused
             || HasOpenFilterBar()
             || Native.PrimaryButtonDown
@@ -663,20 +673,15 @@ internal sealed partial class BrowserController : IDisposable
         {
             bool stillHeld = IsButtonDown(_pendingDesktopPress.Button);
             bool waitingAsyncRelease = _pendingDesktopPress.ReleasedForQuickOpen || _pendingDesktopPress.ReleasedAfterDrag;
-            bool timedOut = now - _pendingDesktopPress.Since > 550;
+            // After a confirmed release the bounded probe owns completion. A delayed UI tick
+            // must not discard a fast drag whose hit result is already queued for dispatch.
+            bool timedOut = _pendingDesktopPress.Button == GestureButton.Middle && !waitingAsyncRelease && now - _pendingDesktopPress.Since > 550;
             if ((!stillHeld && !waitingAsyncRelease) || timedOut)
             {
                 if (timedOut && stillHeld)
                 {
                     Paths.Log($"Desktop {_pendingDesktopPress.Button} press resolve timed out at ({_pendingDesktopPress.Down.X:0},{_pendingDesktopPress.Down.Y:0}); window={Native.DescribeWindowAt(_pendingDesktopPress.Down)}");
-                    if (_pendingDesktopPress.Button == GestureButton.Right && _swallowedDesktopRightDown)
-                    {
-                        HandBackSwallowedRightPress(_pendingDesktopPress.Down, _pendingDesktopPress.Generation);
-                    }
-                    else if (_pendingDesktopPress.Button == GestureButton.Middle)
-                    {
-                        _swallowedDesktopMiddleDown = false;
-                    }
+                    _swallowedDesktopMiddleDown = false;
                 }
                 _pendingDesktopPress = null;
             }
@@ -699,8 +704,9 @@ internal sealed partial class BrowserController : IDisposable
             _lastUiStallAt = now;
             _lastUiStallGapMs = tickGap;
         }
-        var cursor = Native.Cursor();
-        CheckHookHealth(cursor, now);
+        if (!Native.GetCursorPos(out var position)) return;
+        var cursor = new ScreenPoint(position.X, position.Y);
+        CheckHookHealth(cursor, now, CanRefreshMouseHook);
         PruneStaleMenus();
         HealOrphanedStates(now);
         if (_busy || _dragging || HasOpenMenus || _editing) return;
@@ -725,7 +731,7 @@ internal sealed partial class BrowserController : IDisposable
                 UpdateHeaderDrag(cursor);
                 return;
             }
-            if (_hold != null)
+            if (_hold != null && !_holdFinishQueued)
             {
                 if (!IsButtonDown(_hold.Button)) { FinishHold(cursor); return; }
                 if (Native.ModifiersDown && !_hold.Armed) { CancelNormalHold(); return; }
@@ -760,9 +766,16 @@ internal sealed partial class BrowserController : IDisposable
         catch (Exception error) { Paths.Log("Polling: " + error); Report(I18n.T("status.expandFailed")); }
     }
 
-    private nint DesktopTriggerViewAt(ScreenPoint point)
-        => !_desktopHoverPaused && !_preferences.TestOnly && !Native.ModifiersDown && !InsidePanelsFast(point)
-            ? Native.DesktopListViewAtFast(point) : 0;
+    private nint DesktopTriggerViewAt(ScreenPoint point, bool trace)
+    {
+        nint view = Native.DesktopListViewAt(point, out string hitClass, out string rootClass);
+        string? passReason = view == 0 ? "outside desktop list"
+            : _desktopHoverPaused ? "paused" : _preferences.TestOnly ? "test mode"
+            : Native.ModifiersDown ? "modifier" : null;
+        if (trace && passReason != null)
+            Paths.TraceInput($"Right down passed to Windows ({passReason}); hit={hitClass}, root={rootClass}.");
+        return passReason == null ? view : 0;
+    }
 
     private async void BeginDesktopPress(ScreenPoint downPoint, int generation, GestureButton button)
     {
@@ -771,7 +784,7 @@ internal sealed partial class BrowserController : IDisposable
         {
             if (isRight && _swallowedDesktopRightDown && generation == _desktopPressGeneration)
             {
-                HandBackSwallowedRightPress(downPoint, generation);
+                HandBackSwallowedRightPress(downPoint, generation, "interaction blocked");
             }
             else if (!isRight && _swallowedDesktopMiddleDown && generation == _desktopPressGeneration)
             {
@@ -800,32 +813,24 @@ internal sealed partial class BrowserController : IDisposable
         try
         {
             nint knownView = isRight ? _swallowedRightView : 0;
-            var (_, hit) = await DesktopResolver.ResolveWithTimeoutAsync(downPoint, 350, knownView);
+            var (timedOut, hit) = await DesktopResolver.ResolveWithTimeoutAsync(downPoint, 350, knownView);
+            if (timedOut && ReferenceEquals(_pendingDesktopPress, pending) && (pending.ReleasedAfterDrag || _swallowedDesktopRightDown)
+                && !_disposed && !_busy && !_desktopHoverPaused && !Native.ModifiersDown
+                && isRight && knownView != 0 && Native.DesktopListViewAt(downPoint) == knownView)
+            {
+                // A cold Explorer probe can time out after the button was already released.
+                // Keep ownership across a slow lookup, including while the button is still held.
+                (timedOut, hit) = await DesktopResolver.ResolveWithTimeoutAsync(downPoint, 350, knownView);
+            }
+            if (isRight)
+                Paths.TraceInput($"Gesture {generation}: hit-test={(timedOut ? "timeout" : hit == null ? "no-folder" : hit.Error != null ? "unavailable" : "folder")}, current={ReferenceEquals(_pendingDesktopPress, pending)}.");
 
             if (_disposed || _busy || _pendingDesktopPress == null || _pendingDesktopPress.Generation != generation || generation != _desktopPressGeneration) return;
             _pendingDesktopPress = null;
 
             if (pending.ReleasedAfterDrag)
             {
-                if (hit != null && !Native.ModifiersDown)
-                {
-                    if (hit.Error != null)
-                    {
-                        ShowItemTip(hit.Error, downPoint);
-                        return;
-                    }
-                    double scale = Native.ScaleForPoint(hit.IconBounds.Center);
-                    var dir = DirectionGesture.Resolve(downPoint, downPoint, pending.ReleasedPoint, 9 * scale);
-                    if (dir is { } resolvedDir)
-                    {
-                        OpenRoot(hit.Path, hit.IconBounds, resolvedDir, true, hitBounds: hit.Bounds, activateOnOpen: false);
-                        var actual = _windows.Count > 0 ? _windows[0].ActualDirection : resolvedDir;
-                        Report(actual == resolvedDir
-                            ? I18n.F(button == GestureButton.Middle ? "status.expandedMiddle" : "status.expanded", DirectionName(actual))
-                            : I18n.F("status.expandedFallback", DirectionName(actual)));
-                        SaveDiagnostics();
-                    }
-                }
+                OpenReleasedDesktopDrag(pending, hit);
                 return;
             }
 
@@ -846,12 +851,12 @@ internal sealed partial class BrowserController : IDisposable
             bool stillHeld = isRight ? (_hooks.PhysicalRightDown && _swallowedDesktopRightDown) : (_hooks.PhysicalMiddleDown && _swallowedDesktopMiddleDown);
             if (!stillHeld) return;
 
-            if (hit == null || Native.ModifiersDown)
+            if (!CanArmDesktopHold(hit, timedOut, Native.ModifiersDown, out bool returnToWindows))
             {
-                if (isRight)
+                if (isRight && returnToWindows)
                 {
                     // Give the desktop its native right press on blank space and ordinary files.
-                    HandBackSwallowedRightPress(downPoint, generation);
+                    HandBackSwallowedRightPress(downPoint, generation, hit == null ? "no folder" : "modifier");
                 }
                 return;
             }
@@ -867,6 +872,7 @@ internal sealed partial class BrowserController : IDisposable
                 : null;
             var hold = new Hold
             {
+                DesktopGeneration = isRight ? generation : 0,
                 Path = hit.Path,
                 Error = hit.Error,
                 Anchor = hit.IconBounds,
@@ -886,10 +892,33 @@ internal sealed partial class BrowserController : IDisposable
             if (_pendingDesktopPress?.Generation == generation) _pendingDesktopPress = null;
             if (isRight && _swallowedDesktopRightDown && generation == _desktopPressGeneration)
             {
-                HandBackSwallowedRightPress(downPoint, generation);
+                Paths.TraceInput($"Gesture {generation}: hit test failed; retaining button pair.");
             }
             Paths.Log($"Desktop {button} press probe: " + error.Message);
         }
+    }
+
+    private static bool CanArmDesktopHold([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] DesktopHit? hit,
+        bool timedOut, bool modifiersDown, out bool returnToWindows)
+    {
+        returnToWindows = !timedOut && (hit == null || modifiersDown);
+        return !timedOut && hit != null && !modifiersDown;
+    }
+
+    private void OpenReleasedDesktopDrag(PendingDesktopPress press, DesktopHit? hit)
+    {
+        if (hit == null || Native.ModifiersDown) return;
+        if (hit.Error != null) { ShowItemTip(hit.Error, press.Down); return; }
+        double scale = Native.ScaleForPoint(hit.IconBounds.Center);
+        if (DirectionGesture.Resolve(press.Down, press.Down, press.ReleasedPoint, 9 * scale) is not { } direction) return;
+        bool right = press.Button == GestureButton.Right;
+        OpenRoot(hit.Path, hit.IconBounds, direction, true, hitBounds: hit.Bounds, activateOnOpen: false, gestureId: right ? press.Generation : 0);
+        if (_windows.Count == 0) return;
+        var actual = _windows[0].ActualDirection;
+        Report(actual == direction
+            ? I18n.F(right ? "status.expanded" : "status.expandedMiddle", DirectionName(actual))
+            : I18n.F("status.expandedFallback", DirectionName(actual)));
+        SaveDiagnostics();
     }
 
     private void OpenDesktopQuickMiddle(Hold hold)
@@ -1246,11 +1275,39 @@ internal sealed partial class BrowserController : IDisposable
         _saveRootTimer.Start();
     }
 
+    private void QueueOutsideDismiss(ScreenPoint point, int message)
+    {
+        if (Pinned || _session.Visibility != SessionVisibility.Visible || _windows.Count == 0
+            || InsidePanelsFast(point) || Native.IsOurs(point)) return;
+        var root = _windows[0];
+        int generation = _desktopPressGeneration;
+        DispatchUi(() =>
+        {
+            if (_disposed || _busy || Pinned || _session.Visibility != SessionVisibility.Visible
+                || !OutsidePressStillApplies(root, generation) || InsidePanels(point) || Native.IsOurs(point)) return;
+            Dismiss(reason: $"outside-button-0x{message:X}");
+        });
+    }
+
+    private bool OutsidePressStillApplies(PanelWindow root, int generation)
+        => generation == _desktopPressGeneration && _windows.Count > 0 && ReferenceEquals(root, _windows[0]);
+
     private bool MouseInput(int message, ScreenPoint point)
     {
-        if (_disposed || _busy || _checking || _dragging) return false;
+        if (_disposed || _checking) return false;
+        if (_busy || _dragging)
+        {
+            if (message == 0x0204) Paths.TraceInput($"Right down passed to Windows (busy={_busy}, dragging={_dragging}).");
+            return false;
+        }
         try
         {
+            if (message is 0x0201 or 0x0204 or 0x0207 && _pendingDesktopPress is { ReleasedAfterDrag: true } released)
+            {
+                Paths.TraceInput($"Gesture {released.Generation}: superseded by a new press.");
+                _pendingDesktopPress = null;
+                ++_desktopPressGeneration;
+            }
             if (message is 0x0201 or 0x0204 or 0x0207 && _activeTrayMenu is { } trayMenu && !trayMenu.ContainsPoint(point))
             {
                 DispatchUi(trayMenu.Dismiss);
@@ -1258,15 +1315,16 @@ internal sealed partial class BrowserController : IDisposable
             if (message == 0x0201)
             {
                 // Never run synchronous WPF Close / COM Unload inside WH_MOUSE_LL: use cached rects so hook returns in microseconds.
-                if (!Pinned && _session.Visibility == SessionVisibility.Visible && !InsidePanelsFast(point) && !Native.IsOurs(point))
-                    DispatchUi(() => { if (!_disposed && !_busy && !Pinned && _session.Visibility == SessionVisibility.Visible && !InsidePanels(point) && !Native.IsOurs(point)) Dismiss(suppressHoverAtRoot: false); });
+                QueueOutsideDismiss(point, message);
             }
             else if (message == 0x0204)
             {
-                nint view = DesktopRightTriggerEnabled ? DesktopTriggerViewAt(point) : 0;
+                nint view = DesktopRightTriggerEnabled ? DesktopTriggerViewAt(point, trace: true) : 0;
+                if (!DesktopRightTriggerEnabled) Paths.TraceInput("Right down passed to Windows (right trigger disabled).");
                 if (view != 0)
                 {
                     int gen = ++_desktopPressGeneration;
+                    Paths.TraceInput($"Gesture {gen}: desktop right down.");
                     _swallowedDesktopRightDown = true;
                     _swallowedRightView = view;
                     _swallowedRightSince = Environment.TickCount64;
@@ -1286,12 +1344,11 @@ internal sealed partial class BrowserController : IDisposable
                     DispatchUi(() => BeginDesktopPress(point, gen, GestureButton.Right));
                     return true;
                 }
-                if (!Pinned && _session.Visibility == SessionVisibility.Visible && !InsidePanelsFast(point) && !Native.IsOurs(point))
-                    DispatchUi(() => { if (!_disposed && !_busy && !Pinned && _session.Visibility == SessionVisibility.Visible && !InsidePanels(point) && !Native.IsOurs(point)) Dismiss(suppressHoverAtRoot: false); });
+                QueueOutsideDismiss(point, message);
             }
             else if (message == 0x0207)
             {
-                if (DesktopMiddleTriggerEnabled && DesktopTriggerViewAt(point) != 0)
+                if (DesktopMiddleTriggerEnabled && DesktopTriggerViewAt(point, trace: false) != 0)
                 {
                     int gen = ++_desktopPressGeneration;
                     _swallowedDesktopMiddleDown = true;
@@ -1309,8 +1366,7 @@ internal sealed partial class BrowserController : IDisposable
                     DispatchUi(() => BeginDesktopPress(point, gen, GestureButton.Middle));
                     return true;
                 }
-                if (!Pinned && _session.Visibility == SessionVisibility.Visible && !InsidePanelsFast(point) && !Native.IsOurs(point))
-                    DispatchUi(() => { if (!_disposed && !_busy && !Pinned && _session.Visibility == SessionVisibility.Visible && !InsidePanels(point) && !Native.IsOurs(point)) Dismiss(suppressHoverAtRoot: false); });
+                QueueOutsideDismiss(point, message);
             }
             else if (message == 0x0200)
             {
@@ -1337,6 +1393,7 @@ internal sealed partial class BrowserController : IDisposable
             }
             else if (message == 0x0205 && _swallowedDesktopRightDown)
             {
+                Paths.TraceInput($"Gesture {_desktopPressGeneration}: right up, distance={Distance(_swallowedDownPoint, point):0}, pendingHit={_pendingDesktopPress != null}, armed={_hold?.Armed == true}.");
                 // 1:1 paired swallow of WM_RBUTTONUP matching our swallowed WM_RBUTTONDOWN (keeps OS button state 100% clean).
                 _swallowedDesktopRightDown = false;
                 bool suppressClick = _suppressSyntheticClickOnRelease;
@@ -1458,8 +1515,7 @@ internal sealed partial class BrowserController : IDisposable
             else if (message == 0x0205 && _pendingDesktopPress != null)
             {
                 _pendingDesktopPress = null;
-                if (!Pinned && _session.Visibility == SessionVisibility.Visible && !InsidePanelsFast(point) && !Native.IsOurs(point))
-                    DispatchUi(() => { if (!_disposed && !_busy && !Pinned && _session.Visibility == SessionVisibility.Visible && !InsidePanels(point) && !Native.IsOurs(point)) Dismiss(suppressHoverAtRoot: false); });
+                QueueOutsideDismiss(point, message);
                 return false;
             }
             else if (message == 0x0205 && _hold != null)
@@ -1510,7 +1566,7 @@ internal sealed partial class BrowserController : IDisposable
                 {
                     if (!string.Equals(hold.Before.FirstOrDefault()?.State.Path, hold.Path, StringComparison.OrdinalIgnoreCase))
                         _ = _files.ClearAsync();
-                    OpenRoot(hold.Path, hold.Anchor, dir, true, prefetched: hold.Prefetch, hitBounds: hold.HitBounds, activateOnOpen: false);
+                    OpenRoot(hold.Path, hold.Anchor, dir, true, prefetched: hold.Prefetch, hitBounds: hold.HitBounds, activateOnOpen: false, gestureId: hold.DesktopGeneration);
                 }
                 else
                 {
@@ -1531,6 +1587,7 @@ internal sealed partial class BrowserController : IDisposable
             else
             {
                 hold.Prefetch?.Cancel();
+                if (hold.DesktopGeneration != 0) Paths.TraceInput($"Gesture {hold.DesktopGeneration}: released without a direction.");
                 Report(I18n.T("status.dragCancelledNoDir"));
             }
         }
@@ -1682,15 +1739,21 @@ internal sealed partial class BrowserController : IDisposable
     internal static string DirectionName(ExpandDirection direction) => direction switch { ExpandDirection.Left => I18n.T("status.dir.left"), ExpandDirection.Up => I18n.T("status.dir.up"), ExpandDirection.Down => I18n.T("status.dir.down"), _ => I18n.T("status.dir.right") };
     internal static string DirectionGlyph(ExpandDirection direction) => direction switch { ExpandDirection.Left => "◂", ExpandDirection.Up => "▴", ExpandDirection.Down => "▾", _ => "▸" };
 
-    internal void OpenRoot(string path, ScreenRect anchor, ExpandDirection direction, bool manual, bool keepRecalledTopmost = false, FolderPrefetch? prefetched = null, ScreenRect? hitBounds = null, bool activateOnOpen = true)
+    internal void OpenRoot(string path, ScreenRect anchor, ExpandDirection direction, bool manual, bool keepRecalledTopmost = false, FolderPrefetch? prefetched = null, ScreenRect? hitBounds = null, bool activateOnOpen = true, int gestureId = 0)
     {
-        if (_busy || !AccessPolicy.Allows(path) || !Directory.Exists(path)) { prefetched?.Cancel(); return; }
+        if (_busy || !AccessPolicy.Allows(path) || !Directory.Exists(path))
+        {
+            if (gestureId != 0) Paths.TraceInput($"Gesture {gestureId}: root unavailable or busy.");
+            prefetched?.Cancel(); return;
+        }
         if (!keepRecalledTopmost) _recalledTopmost = false;
         _candidate = null;
         _leaveSince = 0;
         _lastOpenedAt = Environment.TickCount64;
         RememberRootPath(path);
         var result = _session.VisitRoot(path);
+        if (gestureId != 0) Paths.TraceInput($"Gesture {gestureId}: open root ({result}).");
+        if (result != RootVisit.Fresh && _windows.Count > 0) _windows[0].DesktopGestureId = gestureId;
         _rootAnchor = anchor;
         _rootHitBounds = hitBounds ?? anchor;
         if (result == RootVisit.Restored)
@@ -1716,6 +1779,7 @@ internal sealed partial class BrowserController : IDisposable
                 if (_windows.Count == 0 && _session.Levels.Count > 0)
                 {
                     _windows.Add(CreateWindow(0, prefetched)); _windows[0].SourceRow = anchor;
+                    _windows[0].DesktopGestureId = gestureId;
                     prefetched = null;
                 }
                 foreach (var window in _windows) { window.SetPinnedVisual(_pinMode); window.SetTopmostMode(ShouldPanelsBeTopmost); window.Reveal(window.State.Direction); }
@@ -1733,6 +1797,7 @@ internal sealed partial class BrowserController : IDisposable
             if (_hold is not { Armed: true, Parent: null }) _ = _files.ClearAsync();
             CloseWindowsFrom(0);
             _windows.Add(CreateWindow(0, prefetched, initiallyElevated: true)); _windows[0].SourceRow = anchor;
+            _windows[0].DesktopGestureId = gestureId;
         }
         if (_windows.Count > 0 && (result == RootVisit.Fresh || manual))
         {
@@ -1930,9 +1995,11 @@ internal sealed partial class BrowserController : IDisposable
         catch (Exception error) { if (hid && _session.Root != null) OpenRoot(_session.Root, _rootAnchor, ExpandDirection.Right, false); MessageBox.Show(error.Message, I18n.T("app.name")); }
     }
 
-    internal void Dismiss(bool suppressHoverAtRoot = false, bool immediate = false)
+    internal void Dismiss(bool suppressHoverAtRoot = false, bool immediate = false, [System.Runtime.CompilerServices.CallerMemberName] string reason = "")
     {
         if (_busy) return;
+        if (_windows.Count > 0 && _windows[0].DesktopGestureId != 0)
+            Paths.TraceInput($"Gesture {_windows[0].DesktopGestureId}: dismissed ({reason}).");
         _holdFinishQueued = false;
         _hold?.Prefetch?.Cancel();
         _candidate = null; _hold = null; _headerDrag = null; _editing = false; _pinMode = PinMode.None; _recalledTopmost = false; _hasCorridorOrigin = false;

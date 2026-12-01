@@ -8,6 +8,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Threading;
+using System.Threading.Channels;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Data;
@@ -21,6 +22,32 @@ namespace FolderTrail;
 
 internal static class Paths
 {
+    private static readonly Channel<string> InputEvents = Channel.CreateBounded<string>(
+        new BoundedChannelOptions(512) { SingleReader = true, FullMode = BoundedChannelFullMode.DropOldest });
+    private static readonly Lazy<Task> InputWriter = new(() => Task.Run(WriteInputEventsAsync));
+
+    internal static void TraceInput(string message)
+    {
+        _ = InputWriter.Value;
+        InputEvents.Writer.TryWrite($"{DateTimeOffset.Now:O} {message}");
+    }
+
+    private static async Task WriteInputEventsAsync()
+    {
+        string path = Path.Combine(Data, "desktop-input.log");
+        await foreach (string line in InputEvents.Reader.ReadAllAsync())
+        {
+            try
+            {
+                if (File.Exists(path) && new FileInfo(path).Length >= 512 * 1024)
+                    File.Move(path, path + ".1", true);
+                File.AppendAllText(path, line + Environment.NewLine);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+    }
+
     internal static string? CheckBase { get; set; }
     internal static string Data => Path.Combine(CheckBase ?? AppContext.BaseDirectory, "data");
     internal static string ProjectRoot

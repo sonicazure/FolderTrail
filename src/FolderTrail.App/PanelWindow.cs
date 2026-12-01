@@ -154,6 +154,16 @@ internal sealed class PanelWindow : Window
     private double _naturalHeight = HeaderHeight + 80;
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal Task Ready => _ready.Task;
+    internal int DesktopGestureId { get; set; }
+    internal bool HasPresentedContent { get; private set; }
+
+    protected override void OnContentRendered(EventArgs e)
+    {
+        base.OnContentRendered(e);
+        HasPresentedContent = true;
+        if (DesktopGestureId != 0)
+            Paths.TraceInput($"Gesture {DesktopGestureId}: panel rendered, contentReady={Ready.IsCompleted}, centerHit={Native.DescribeWindowAt(CardBounds.Center)}.");
+    }
     internal int Level { get; }
     internal LevelState State { get; }
     internal int EntryCount { get; private set; }
@@ -751,13 +761,13 @@ internal sealed class PanelWindow : Window
 
     internal bool IsEffectivelyVisible
         => !_closed && !_retiring && IsVisible && WindowState != WindowState.Minimized
-           && (!Ready.IsCompleted || (_revealing && Environment.TickCount64 - _revealSince <= 650) || Opacity >= 0.85)
+           && ((_revealing && Environment.TickCount64 - _revealSince <= 650) || Opacity >= 0.85)
            && Native.IsWindowEffectivelyVisible(new WindowInteropHelper(this).Handle);
 
     internal void HealStalledReveal(long now)
     {
         if (_closed || _retiring || !IsVisible) return;
-        if (_revealing && Ready.IsCompleted && now - _revealSince > 650)
+        if (_revealing && now - _revealSince > 650)
         {
             _revealing = false;
             _card.CacheMode = null;
@@ -1838,8 +1848,7 @@ internal sealed class PanelWindow : Window
             double offset = State.ScrollOffset;
             bool deferDuringReveal = _revealing && !_controller.Checking && _preferences.Animations && SystemParameters.ClientAreaAnimation;
             ApplyEntriesSnapshot(entries, deferBackgroundWork: deferDuringReveal);
-            // Never await DispatcherPriority.ContextIdle here: active 60fps CompositionTarget.Rendering animations run at Render(7) and starve ContextIdle(3),
-            // leaving RevealWhenReady stuck at Opacity=0 indefinitely.
+            // Apply the loaded items even while a gesture animation keeps the renderer busy.
             await Dispatcher.InvokeAsync(() => { _list.UpdateLayout(); FindScroll()?.ScrollToVerticalOffset(offset); UpdateBranchHighlight(); }, DispatcherPriority.Loaded);
             if (!_closed && !_retiring)
             {
@@ -2122,7 +2131,8 @@ internal sealed class PanelWindow : Window
         BeginAnimation(OpacityProperty, null);
         _slide.BeginAnimation(TranslateTransform.XProperty, null);
         _slide.BeginAnimation(TranslateTransform.YProperty, null);
-        Opacity = 0;
+        double startOpacity = !_prefetchedApplied && !Ready.IsCompleted ? 1 : 0.65;
+        Opacity = startOpacity;
         if (_preferences.Animations && SystemParameters.ClientAreaAnimation)
         {
             _slide.X = direction == ExpandDirection.Right ? -8 : direction == ExpandDirection.Left ? 8 : 0;
@@ -2137,11 +2147,7 @@ internal sealed class PanelWindow : Window
         Show();
         if (_controller.Checking) Native.SendToBack(new WindowInteropHelper(this).Handle);
         ResumeRefresh();
-        _ = RevealWhenReady(version, direction);
-    }
-    private async Task RevealWhenReady(int version, ExpandDirection direction)
-    {
-        await Ready; if (_closed || _retiring || version != _animationVersion) return;
+        if (_closed || _retiring || version != _animationVersion) return;
         direction = ActualDirection;
         if (!_preferences.Animations || !SystemParameters.ClientAreaAnimation)
         {
@@ -2167,7 +2173,7 @@ internal sealed class PanelWindow : Window
         int refreshRate = Native.MonitorRefreshRate(SourceRow.Center);
         var duration = TimeSpan.FromMilliseconds(_preferences.AnimationMilliseconds);
         var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-        var opacityAnim = new DoubleAnimation(0, 1, duration);
+        var opacityAnim = new DoubleAnimation(startOpacity, 1, duration);
         var slideXAnim = new DoubleAnimation(x, 0, duration) { EasingFunction = ease };
         var slideYAnim = new DoubleAnimation(y, 0, duration) { EasingFunction = ease };
         Timeline.SetDesiredFrameRate(opacityAnim, refreshRate);

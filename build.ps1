@@ -1,6 +1,7 @@
 ﻿param(
     [switch]$Publish,
-    [switch]$FrameworkDependent
+    [switch]$FrameworkDependent,
+    [switch]$SideBySide
 )
 $ErrorActionPreference = 'Stop'
 $projectRoot = $PSScriptRoot
@@ -50,7 +51,10 @@ try {
     & $dotnetExe build (Join-Path $projectRoot 'src\FolderTrail.App\FolderTrail.App.csproj') -c Release --nologo
     if ($LASTEXITCODE -ne 0) { throw '编译未通过。' }
     if ($Publish) {
-        $appDir = Join-Path $projectRoot 'app'
+        $appDir = if ($SideBySide) {
+            # A fresh portable directory for checking a fix while the installed copy is in use.
+            Join-Path $projectRoot ('artifacts\portable-' + [Guid]::NewGuid().ToString('N'))
+        } else { Join-Path $projectRoot 'app' }
         $running = Get-Process -Name FolderTrail -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Join-Path $appDir 'FolderTrail.exe') }
         if ($running) { throw '径览还在运行。请从托盘退出径览，再更新 app 文件夹。' }
         # Clean stale loose runtime files from previous publishes while preserving user data/.

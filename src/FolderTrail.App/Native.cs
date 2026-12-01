@@ -77,7 +77,7 @@ internal static class Native
     [DllImport("user32.dll")] private static extern bool GetWindowRect(nint window, out RECT rect);
     [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
-    [DllImport("user32.dll")] internal static extern nint SetWindowsHookEx(int kind, HookCallback callback, nint module, uint thread);
+    [DllImport("user32.dll", SetLastError = true)] internal static extern nint SetWindowsHookEx(int kind, HookCallback callback, nint module, uint thread);
     [DllImport("user32.dll")] internal static extern bool UnhookWindowsHookEx(nint hook);
     [DllImport("user32.dll")] internal static extern nint CallNextHookEx(nint hook, int code, nint message, nint data);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] internal static extern nint GetModuleHandle(string? name);
@@ -225,42 +225,26 @@ internal static class Native
         return $"{cls}(root={rootCls},pid={pid},ours={pid == Environment.ProcessId})";
     }
 
-    internal static nint DesktopListViewAt(ScreenPoint point)
+    internal static nint DesktopListViewAt(ScreenPoint point) => DesktopListViewAt(point, out _, out _);
+
+    internal static nint DesktopListViewAt(ScreenPoint point, out string hitClass, out string rootClass)
     {
-        var window = WindowFromPoint(new() { X = (int)point.X, Y = (int)point.Y });
-        if (window == 0) return 0;
-        string cls = Class(window);
-        nint root = GetAncestor(window, 2);
-        string rootClass = Class(root);
-        if (rootClass != "Progman" && rootClass != "WorkerW") return 0;
-        if (cls == "SysListView32") return window;
-        if (cls == "SHELLDLL_DefView") return FindWindowEx(window, 0, "SysListView32", null);
-        return 0;
+        nint window = WindowFromPoint(new() { X = (int)point.X, Y = (int)point.Y });
+        hitClass = Class(window);
+        // Only a shell list or its view can own desktop gestures. Reject other controls
+        // immediately, without looking up their foreground window, bounds or owner.
+        if (hitClass is not ("SysListView32" or "SHELLDLL_DefView"))
+        {
+            rootClass = "";
+            return 0;
+        }
+        rootClass = Class(GetAncestor(window, 2));
+        if (!IsDesktopListHit(hitClass, rootClass)) return 0;
+        return hitClass == "SysListView32" ? window : FindWindowEx(window, 0, "SysListView32", null);
     }
 
-    internal static nint DesktopListViewAtFast(ScreenPoint point)
-    {
-        // Fast zero-IPC reject: if the foreground window is an ordinary opaque external app covering this point,
-        // skip cross-process WindowFromPoint (which sends synchronous WM_NCHITTEST and can stall WH_MOUSE_LL past 300ms).
-        nint fg = GetForegroundWindow();
-        if (fg != 0 && IsWindowVisible(fg) && !IsIconic(fg) && !IsOwnWindow(fg))
-        {
-            long ex = GetWindowLongPtr(fg, -20).ToInt64();
-            const long layeredOrTransparent = 0x00080000L | 0x00000020L; // WS_EX_LAYERED | WS_EX_TRANSPARENT
-            if ((ex & layeredOrTransparent) == 0 && GetWindowRect(fg, out var rect))
-            {
-                const int pad = 2;
-                if (point.X >= rect.Left + pad && point.X < rect.Right - pad
-                    && point.Y >= rect.Top + pad && point.Y < rect.Bottom - pad)
-                {
-                    string fgClass = Class(fg);
-                    if (!IsDesktopOrShellClass(fgClass))
-                        return 0;
-                }
-            }
-        }
-        return DesktopListViewAt(point);
-    }
+    internal static bool IsDesktopListHit(string hitClass, string rootClass)
+        => hitClass is ("SysListView32" or "SHELLDLL_DefView") && rootClass is ("Progman" or "WorkerW");
 
     internal static bool IsForegroundElevated()
     {
@@ -382,13 +366,13 @@ internal sealed class InputHooks : IDisposable
     private nint _mouseHook, _keyboardHook;
     private long _lastMouseEventTick = Environment.TickCount64;
     private ScreenPoint _lastHookPoint;
-    private bool _hasHookPoint;
+    private bool _awaitingMouseCallback;
     private bool _disposed;
     internal bool PhysicalRightDown { get; private set; }
     internal bool PhysicalMiddleDown { get; private set; }
     internal long LastMouseEventTick => _lastMouseEventTick;
     internal ScreenPoint LastHookPoint => _lastHookPoint;
-    internal bool HasHookPoint => _hasHookPoint;
+    internal bool AwaitingMouseCallback => _awaitingMouseCallback;
     internal int ReinstallCount { get; private set; }
 
     internal InputHooks(Func<int, ScreenPoint, bool> mouse, Func<uint, bool> keyDown, Func<bool>? needsMoveDispatch = null)
@@ -403,22 +387,43 @@ internal sealed class InputHooks : IDisposable
         var module = Native.GetModuleHandle(null);
         _mouseHook = Native.SetWindowsHookEx(14, _mouseCallback, module, 0);
         _keyboardHook = Native.SetWindowsHookEx(13, _keyboardCallback, module, 0);
+        _lastHookPoint = Native.Cursor();
         _lastMouseEventTick = Environment.TickCount64;
         return _mouseHook != 0 && _keyboardHook != 0;
     }
 
-    internal bool Reinstall()
+    internal bool Reinstall(ScreenPoint cursor, bool includeKeyboard)
     {
         if (_disposed) return false;
+        var module = Native.GetModuleHandle(null);
+        nint mouse = Native.SetWindowsHookEx(14, _mouseCallback, module, 0);
+        if (mouse == 0)
+        {
+            Paths.TraceInput($"Mouse hook registration failed: {Marshal.GetLastWin32Error()}");
+            return false;
+        }
+        if (includeKeyboard)
+        {
+            nint keyboard = Native.SetWindowsHookEx(13, _keyboardCallback, module, 0);
+            if (keyboard == 0)
+            {
+                int error = Marshal.GetLastWin32Error();
+                Native.UnhookWindowsHookEx(mouse);
+                Paths.TraceInput($"Keyboard hook registration failed: {error}");
+                return false;
+            }
+            Native.UnhookWindowsHookEx(_keyboardHook);
+            _keyboardHook = keyboard;
+            ResetKeyStates();
+        }
         if (_mouseHook != 0) { Native.UnhookWindowsHookEx(_mouseHook); _mouseHook = 0; }
-        if (_keyboardHook != 0) { Native.UnhookWindowsHookEx(_keyboardHook); _keyboardHook = 0; }
-        _movePending = false;
+        _mouseHook = mouse;
         PhysicalRightDown = false;
         PhysicalMiddleDown = false;
-        ResetKeyStates();
-        bool ok = InstallHooks();
-        if (ok) ReinstallCount++;
-        return ok;
+        TouchActivity(cursor);
+        _awaitingMouseCallback = true;
+        ReinstallCount++;
+        return true;
     }
 
     internal void SyncPhysicalButtonStates(bool allowRightSync, bool allowMiddleSync)
@@ -434,7 +439,6 @@ internal sealed class InputHooks : IDisposable
     {
         _lastMouseEventTick = Environment.TickCount64;
         _lastHookPoint = point;
-        _hasHookPoint = true;
     }
 
     internal void ForceClearPhysicalButtons()
@@ -454,11 +458,14 @@ internal sealed class InputHooks : IDisposable
         if (code >= 0)
         {
             var item = Marshal.PtrToStructure<Native.MouseData>(data);
-            _lastMouseEventTick = Environment.TickCount64;
-            _lastHookPoint = new(item.Point.X, item.Point.Y);
-            _hasHookPoint = true;
             if (item.ExtraInfo == Native.SyntheticExtraInfo)
                 return Native.CallNextHookEx(_mouseHook, code, message, data);
+            TouchActivity(new(item.Point.X, item.Point.Y));
+            if (_awaitingMouseCallback && (item.Flags & 1) == 0)
+            {
+                _awaitingMouseCallback = false;
+                Paths.TraceInput($"Mouse hook {ReinstallCount} received physical input.");
+            }
             int msg = (int)message;
             if (msg == 0x0204) PhysicalRightDown = true;
             else if (msg == 0x0205) PhysicalRightDown = false;
