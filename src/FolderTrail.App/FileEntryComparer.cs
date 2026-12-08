@@ -1,9 +1,21 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 
 namespace FolderTrail;
+
+internal readonly record struct FolderSort(string By, bool Descending, bool ManualFoldersFirst, string[]? ManualOrder)
+{
+    internal static FolderSort Capture(Preferences settings, string? folder)
+    {
+        string[]? order = null;
+        if (folder != null && settings.ManualOrders.Count != 0)
+            settings.ManualOrders.TryGetValue(FolderTrail.ManualOrder.Key(folder), out order);
+        return new(settings.SortBy, settings.SortDescending, settings.ManualFoldersFirst, order);
+    }
+}
 
 internal sealed class FileEntryComparer : IComparer<FileEntry>
 {
@@ -11,14 +23,21 @@ internal sealed class FileEntryComparer : IComparer<FileEntry>
     private readonly bool _descending, _foldersFirst;
     private readonly Dictionary<string, int>? _manual;
     internal FileEntryComparer(Preferences preferences, string? folder = null)
+        : this(FolderSort.Capture(preferences, folder)) { }
+
+    internal FileEntryComparer(FolderSort sort)
     {
-        _sortBy = preferences.SortBy; _descending = preferences.SortDescending;
-        if (folder != null && preferences.ManualOrders.TryGetValue(ManualOrder.Key(folder), out var order))
+        _sortBy = sort.By;
+        _descending = sort.Descending;
+        if (sort.ManualOrder is { } order)
         {
-            _manual = new(StringComparer.OrdinalIgnoreCase);
-            for (int index = 0; index < order.Length; index++) if (!string.IsNullOrWhiteSpace(order[index])) _manual.TryAdd(order[index], index);
+            _manual = new(order.Length, StringComparer.OrdinalIgnoreCase);
+            for (int index = 0; index < order.Length; index++)
+            {
+                if (!string.IsNullOrWhiteSpace(order[index])) _manual.TryAdd(order[index], index);
+            }
         }
-        _foldersFirst = _manual == null || preferences.ManualFoldersFirst;
+        _foldersFirst = _manual == null || sort.ManualFoldersFirst;
     }
     [DllImport("shlwapi.dll", CharSet = CharSet.Unicode)] private static extern int StrCmpLogicalW(string first, string second);
     public int Compare(FileEntry? first, FileEntry? second)
@@ -35,8 +54,9 @@ internal sealed class FileEntryComparer : IComparer<FileEntry>
         {
             "Modified" => first.Modified.CompareTo(second.Modified),
             "Size" when !first.IsDirectory => first.Length.CompareTo(second.Length),
-            "Type" when !first.IsDirectory => StringComparer.CurrentCultureIgnoreCase.Compare(Path.GetExtension(first.Name), Path.GetExtension(second.Name)),
-            _ => StrCmpLogicalW(first.Name, second.Name)
+            "Type" when !first.IsDirectory => CultureInfo.CurrentCulture.CompareInfo.Compare(
+                Path.GetExtension(first.Name.AsSpan()), Path.GetExtension(second.Name.AsSpan()), CompareOptions.IgnoreCase),
+            _ => 0
         };
         if (order == 0) order = StrCmpLogicalW(first.Name, second.Name);
         return _descending ? -Math.Sign(order) : Math.Sign(order);

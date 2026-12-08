@@ -15,16 +15,19 @@ namespace FolderTrail;
 
 internal static class Program
 {
-    internal static string Version => typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "1.7.0";
+    internal static string Version => typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "2.0.2";
     internal static bool UiCheck => Array.IndexOf(Environment.GetCommandLineArgs(), "--ui-check") >= 0 || File.Exists(Path.Combine(Paths.Data, "ui-check.marker"));
 
     [STAThread]
     private static int Main()
     {
         string[] cliArgs = Environment.GetCommandLineArgs();
-        bool interactionCheck = Array.IndexOf(cliArgs, "--interaction-check") >= 0;
+        bool browsingCheck = Array.IndexOf(cliArgs, "--browse-check") >= 0;
+        bool interactionCheck = browsingCheck || Array.IndexOf(cliArgs, "--interaction-check") >= 0;
+        string reportName = browsingCheck ? "browse-checks.json" : "interaction-checks.json";
         bool silentLaunch = Array.IndexOf(cliArgs, "--silent") >= 0;
         if (Array.IndexOf(cliArgs, "--shell-check") >= 0) return ShellChecks.Run();
+        if (Array.IndexOf(cliArgs, "--folder-check") >= 0) return FolderReaderChecks.Run();
         if (Array.IndexOf(cliArgs, "--conflict-check") >= 0) return ConflictChecks.Run();
 
         string instanceName = interactionCheck ? "Local\\FolderTrail.Prototype.Check" : "Local\\FolderTrail.Prototype";
@@ -142,8 +145,12 @@ internal static class Program
 
             if (interactionCheck)
             {
-                Paths.WriteAtomic(Path.Combine(Paths.ProjectRoot, "artifacts", "interaction-checks.json"), "{\"status\":\"running\",\"checks\":[],\"error\":\"Check has not completed.\"}");
-                window.Loaded += async (_, _) => { checkPassed = await controller.RunInteractionChecksAsync(); application.Shutdown(checkPassed ? 0 : 1); };
+                Paths.WriteAtomic(Path.Combine(Paths.ProjectRoot, "artifacts", reportName), "{\"status\":\"running\",\"checks\":[],\"error\":\"Check has not completed.\"}");
+                window.Loaded += async (_, _) =>
+                {
+                    checkPassed = await controller.RunInteractionChecksAsync(browsingCheck, reportName);
+                    application.Shutdown(checkPassed ? 0 : 1);
+                };
                 window.Show();
                 Native.SendToBack(new WindowInteropHelper(window).Handle);
             }

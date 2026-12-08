@@ -311,8 +311,8 @@ internal static class ShellChecks
                     Check("custom desktop.ini folder is flagged for exact icon loading", ShellIcons.NeedsExactIcon(customFolder, true, (uint)File.GetAttributes(customFolder), false));
                     Check("shortcut file is flagged for exact icon loading", ShellIcons.NeedsExactIcon(link, false, (uint)File.GetAttributes(link), false));
                     Check("cloud placeholder file never triggers exact shell icon probe", !ShellIcons.NeedsExactIcon(link, false, (uint)File.GetAttributes(link), true));
-                    var exactFolderIcon = ShellIcons.ForExact(customFolder, Directory.GetLastWriteTimeUtc(customFolder));
-                    var exactLinkIcon = ShellIcons.ForExact(link, File.GetLastWriteTimeUtc(link));
+                    var exactFolderIcon = ShellIcons.ForExactAsync(customFolder, Directory.GetLastWriteTimeUtc(customFolder), default).GetAwaiter().GetResult();
+                    var exactLinkIcon = ShellIcons.ForExactAsync(link, File.GetLastWriteTimeUtc(link), default).GetAwaiter().GetResult();
                     Check("exact shell icon extractor returns frozen bitmaps for custom folders and shortcuts", exactFolderIcon is { IsFrozen: true } && exactLinkIcon is { IsFrozen: true });
                 }
                 finally

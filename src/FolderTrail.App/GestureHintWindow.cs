@@ -56,6 +56,7 @@ internal static class GestureSkins
 internal sealed class GestureVisualCanvas : FrameworkElement
 {
     private static readonly double[] CardinalAngles = [0.0, System.Math.PI / 2.0, System.Math.PI, -System.Math.PI / 2.0];
+    private readonly DrawingVisual _frame = new();
 
     private string _styleKey;
     private string _toneKey;
@@ -84,7 +85,7 @@ internal sealed class GestureVisualCanvas : FrameworkElement
     private double _angle, _vAngle;
     private bool _angleReady;
     private double _wobble, _vWobble;
-    private long _lastFrameTick;
+    private TimeSpan? _lastFrameTime;
 
     internal GestureVisualCanvas(string styleKey = "OrbitalArc", string toneKey = "Aqua", bool demoMode = false, bool showFolderEmblem = false)
     {
@@ -94,21 +95,26 @@ internal sealed class GestureVisualCanvas : FrameworkElement
         _showFolderEmblem = showFolderEmblem || demoMode;
         _demoStartTick = Environment.TickCount64;
         IsHitTestVisible = false;
+        AddVisualChild(_frame);
         Unloaded += (_, _) => StopLoop();
     }
+
+    protected override int VisualChildrenCount => 1;
+    protected override Visual GetVisualChild(int index)
+        => index == 0 ? _frame : throw new ArgumentOutOfRangeException(nameof(index));
 
     internal void SetSkin(string styleKey, string toneKey)
     {
         _styleKey = styleKey;
         _toneKey = toneKey;
-        InvalidateVisual();
+        if (!_running) InvalidateVisual();
     }
 
     internal void SetDarkOverride(bool dark)
     {
         _useDarkOverride = true;
         _darkOverride = dark;
-        InvalidateVisual();
+        if (!_running) InvalidateVisual();
     }
 
     internal void SetAnchorRadius(double radius)
@@ -142,7 +148,7 @@ internal sealed class GestureVisualCanvas : FrameworkElement
         _angleReady = false;
         _lastDir = null;
         _wobble = _vWobble = 0.0;
-        _lastFrameTick = Environment.TickCount64;
+        _lastFrameTime = null;
     }
 
     internal void SetUnifiedTarget(double targetX, double targetY, double targetMorph, double? targetAngle, ExpandDirection? direction, bool snap = false)
@@ -176,7 +182,8 @@ internal sealed class GestureVisualCanvas : FrameworkElement
     {
         if (_running) return;
         _running = true;
-        _lastFrameTick = Environment.TickCount64;
+        _lastFrameTime = null;
+        InvalidateVisual();
         CompositionTarget.Rendering += OnRenderTick;
     }
 
@@ -185,15 +192,19 @@ internal sealed class GestureVisualCanvas : FrameworkElement
         if (!_running) return;
         _running = false;
         CompositionTarget.Rendering -= OnRenderTick;
+        using (_frame.RenderOpen()) { }
+        InvalidateVisual();
     }
 
     private void OnRenderTick(object? sender, EventArgs args)
     {
-        long now = Environment.TickCount64;
-        double dt = System.Math.Clamp((now - _lastFrameTick) / 16.6667, 0.25, 2.5);
-        _lastFrameTick = now;
+        if (args is not RenderingEventArgs frame || _lastFrameTime == frame.RenderingTime) return;
+        double dt = _lastFrameTime is { } previous
+            ? Math.Clamp((frame.RenderingTime - previous).TotalSeconds * 60, 0.25, 2.5)
+            : 1;
+        _lastFrameTime = frame.RenderingTime;
 
-        if (_demoMode) UpdateDemoTarget(now);
+        if (_demoMode) UpdateDemoTarget(Environment.TickCount64);
 
         _presence += (_targetPresence - _presence) * System.Math.Min(1.0, 0.34 * dt);
 
@@ -236,7 +247,9 @@ internal sealed class GestureVisualCanvas : FrameworkElement
         _vWobble = (_vWobble - _wobble * 0.24 * dt) * System.Math.Pow(0.74, dt);
         _wobble += _vWobble * dt;
 
-        InvalidateVisual();
+        // The overlay's layout stays fixed while only its drawing changes.
+        using var drawing = _frame.RenderOpen();
+        DrawFrame(drawing);
     }
 
     private void UpdateDemoTarget(long now)
@@ -298,6 +311,11 @@ internal sealed class GestureVisualCanvas : FrameworkElement
     }
 
     protected override void OnRender(DrawingContext dc)
+    {
+        if (!_running) DrawFrame(dc);
+    }
+
+    private void DrawFrame(DrawingContext dc)
     {
         double w = ActualWidth > 0 ? ActualWidth : Width;
         double h = ActualHeight > 0 ? ActualHeight : Height;
@@ -1002,7 +1020,15 @@ internal sealed class DirectionHint : Window
     private const double CanvasSize = 232;
     private readonly GestureVisualCanvas _visual;
     private ScreenRect? _physicalBounds;
+    private ScreenRect? _vectorAnchor;
+    private double _vectorScale, _vectorRadius;
+    private ScreenPoint _lastOrigin, _lastPointer;
+    private ExpandDirection? _lastDirection;
     private bool _disposing;
+    private VectorSample? _pendingVector;
+    private bool _vectorUpdateQueued;
+
+    private readonly record struct VectorSample(ScreenRect Anchor, ScreenPoint Origin, ScreenPoint Pointer, ExpandDirection? Direction);
 
     internal DirectionHint(bool topmost = true, string styleKey = "OrbitalArc", string toneKey = "Aqua")
     {
@@ -1022,6 +1048,7 @@ internal sealed class DirectionHint : Window
             nint hwnd = new WindowInteropHelper(this).Handle;
             Native.MakePassiveOverlay(hwnd);
             if (_physicalBounds is { } pending) Native.SetWindowBoundsPhysical(hwnd, pending);
+            if (_vectorAnchor is { } anchor) SetDrawingCenter(anchor.Center);
         };
 
         _visual = new GestureVisualCanvas(styleKey, toneKey, demoMode: false, showFolderEmblem: false)
@@ -1065,6 +1092,8 @@ internal sealed class DirectionHint : Window
         if (_disposing) return;
         if (Topmost != topmost) Topmost = topmost;
         _visual.SetSkin(styleKey, toneKey);
+        _vectorAnchor = null;
+        _pendingVector = null;
         if (!snap) _visual.ResetForFadeIn();
         UpdateVector(targetAnchor, origin, pointer, direction, snap: snap);
         Opacity = 1;
@@ -1075,6 +1104,7 @@ internal sealed class DirectionHint : Window
     internal void HideGesture()
     {
         if (_disposing) return;
+        _pendingVector = null;
         _visual.StopLoop();
         if (IsVisible) Hide();
     }
@@ -1108,10 +1138,45 @@ internal sealed class DirectionHint : Window
         UpdateVector(targetAnchor, targetAnchor.Center, targetAnchor.Center, direction, snap: false);
     }
 
+    internal void QueueVector(ScreenRect anchor, ScreenPoint origin, ScreenPoint pointer, ExpandDirection? direction)
+    {
+        if (_disposing) return;
+        _pendingVector = new(anchor, origin, pointer, direction);
+        if (_vectorUpdateQueued) return;
+        _vectorUpdateQueued = true;
+        Dispatcher.BeginInvoke(() =>
+        {
+            _vectorUpdateQueued = false;
+            var sample = _pendingVector;
+            _pendingVector = null;
+            if (!_disposing && IsVisible && sample is { } vector)
+                UpdateVector(vector.Anchor, vector.Origin, vector.Pointer, vector.Direction);
+        }, DispatcherPriority.Render);
+    }
+
     internal void UpdateVector(ScreenRect targetAnchor, ScreenPoint origin, ScreenPoint pointer, ExpandDirection? direction, bool snap = false)
     {
+        bool newAnchor = _vectorAnchor != targetAnchor;
+        if (newAnchor)
+            UpdateAnchor(targetAnchor);
+        else if (!snap && _lastOrigin == origin && _lastPointer == pointer && _lastDirection == direction)
+            return;
+        _lastOrigin = origin;
+        _lastPointer = pointer;
+        if (newAnchor || _lastDirection != direction)
+        {
+            _lastDirection = direction;
+            System.Windows.Automation.AutomationProperties.SetName(this, direction is { } dir
+                ? BrowserController.DirectionName(dir) : I18n.T("gesture.hintAccessible"));
+        }
+
+        UpdatePointerTarget(origin, pointer, direction, snap);
+    }
+
+    private void UpdateAnchor(ScreenRect targetAnchor)
+    {
         ScreenPoint center = targetAnchor.Center;
-        double scale = Native.ScaleForPoint(center);
+        double scale = _vectorScale = Native.ScaleForPoint(center);
         double size = CanvasSize * scale;
         var bounds = new ScreenRect(
             center.X - size / 2,
@@ -1122,16 +1187,24 @@ internal sealed class DirectionHint : Window
             Math.Clamp(bounds.X, work.X, Math.Max(work.X, work.Right - size)),
             Math.Clamp(bounds.Y, work.Y, Math.Max(work.Y, work.Bottom - size)),
             size, size);
+        _vectorAnchor = targetAnchor;
         ApplyBounds(clamped, scale);
         // The window can hit a screen edge while the drawing must stay anchored to the source.
-        var actual = ScreenBounds;
-        _visual.SetDrawingCenter(new Point((center.X - actual.X) / scale, (center.Y - actual.Y) / scale));
+        SetDrawingCenter(center);
+        _vectorRadius = Math.Clamp(Math.Min(targetAnchor.Width, targetAnchor.Height) / (2.0 * scale), 22, 46);
+        _visual.SetAnchorRadius(_vectorRadius);
+    }
 
-        double anchorR = Math.Clamp(Math.Min(targetAnchor.Width, targetAnchor.Height) / (2.0 * scale), 22, 46);
-        _visual.SetAnchorRadius(anchorR);
+    private void SetDrawingCenter(ScreenPoint center)
+    {
+        var actual = new WindowInteropHelper(this).Handle == 0 && _physicalBounds is { } pending ? pending : ScreenBounds;
+        _visual.SetDrawingCenter(new Point((center.X - actual.X) / _vectorScale, (center.Y - actual.Y) / _vectorScale));
+    }
 
-        double dx = (pointer.X - origin.X) / scale;
-        double dy = (pointer.Y - origin.Y) / scale;
+    private void UpdatePointerTarget(ScreenPoint origin, ScreenPoint pointer, ExpandDirection? direction, bool snap)
+    {
+        double dx = (pointer.X - origin.X) / _vectorScale;
+        double dy = (pointer.Y - origin.Y) / _vectorScale;
         double dist = Math.Sqrt(dx * dx + dy * dy);
 
         // Single continuous monotonic curve from 2 DIP -> 52 DIP: zero threshold jump or jerk!
@@ -1140,7 +1213,7 @@ internal sealed class DirectionHint : Window
         if (direction != null && dist <= 1.0)
             morph = 0.88;
 
-        double reach = morph * (anchorR + 18.0);
+        double reach = morph * (_vectorRadius + 18.0);
         double? angle = null;
         double tx = 0.0, ty = 0.0;
 
@@ -1166,7 +1239,6 @@ internal sealed class DirectionHint : Window
             ty = by * reach;
             angle = Math.Atan2(by, bx);
             _visual.SetUnifiedTarget(tx, ty, morph, angle, dir, snap: snap);
-            System.Windows.Automation.AutomationProperties.SetName(this, BrowserController.DirectionName(dir));
         }
         else
         {
@@ -1178,7 +1250,6 @@ internal sealed class DirectionHint : Window
                 angle = Math.Atan2(uy, ux);
             }
             _visual.SetUnifiedTarget(tx, ty, morph, angle, null, snap: snap);
-            System.Windows.Automation.AutomationProperties.SetName(this, I18n.T("gesture.hintAccessible"));
         }
     }
 

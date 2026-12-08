@@ -44,7 +44,9 @@ internal static class AccessPolicy
 
     internal static Preferences Current { get; set; } = new();
 
-    internal static bool Allows(string path) => Current.TestOnly ? Demo.IsAllowed(path) : IsPlainLocalPath(path);
+    internal static bool Allows(string path) => Allows(path, Current.TestOnly);
+
+    internal static bool Allows(string path, bool testOnly) => testOnly ? Demo.IsAllowed(path) : IsPlainLocalPath(path);
 
     internal static bool AllowsFileOpen(string path) => Current.TestOnly ? Demo.IsAllowed(path) : IsPlainLocalPath(path, allowCloudPlaceholderFile: true);
 

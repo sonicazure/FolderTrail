@@ -10,7 +10,7 @@ $packageWork = Join-Path $artifactRoot ('package-' + [Guid]::NewGuid().ToString(
 $packageDirectory = Join-Path $packageWork 'FolderTrail'
 New-Item -ItemType Directory -Path $packageDirectory -Force | Out-Null
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
-Get-ChildItem -LiteralPath (Join-Path $projectRoot 'app') -Force | Where-Object { $_.Name -ne 'data' -and $_.Extension -ne '.pdb' } | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $packageDirectory -Recurse -Force }
+Copy-Item -LiteralPath $application -Destination $packageDirectory
 if ($Verify) {
     $checkProcess = Start-Process -FilePath (Join-Path $packageDirectory 'FolderTrail.exe') -ArgumentList '--interaction-check' -WindowStyle Hidden -PassThru -Wait
     $report = Join-Path $packageDirectory 'artifacts\interaction-checks.json'
@@ -18,7 +18,13 @@ if ($Verify) {
     $checkResult = Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
     if (-not $checkResult.isolatedFixtures -or -not $checkResult.root.StartsWith($packageDirectory + [System.IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { throw '便携目录使用了其他位置的测试资料。' }
     Copy-Item -LiteralPath $report -Destination (Join-Path $artifactRoot 'portable-interaction-checks.json') -Force
-    if ($checkProcess.ExitCode -ne 0) { throw ('便携目录验证失败；保留在 ' + $packageDirectory) }
+    $checkedExe = Join-Path $packageDirectory 'FolderTrail.exe'
+    $expectedHash = (Get-FileHash -LiteralPath $checkedExe -Algorithm SHA256).Hash
+    if ($checkProcess.ExitCode -ne 0 -or $checkResult.error -or $checkResult.checks.Count -eq 0 -or
+        $checkResult.build.ApplicationSha256 -ne $expectedHash -or
+        @($checkResult.checks | Where-Object { -not $_.passed }).Count -ne 0) {
+        throw ('便携目录验证失败；保留在 ' + $packageDirectory)
+    }
     foreach ($name in @('test-data', 'artifacts', 'data')) {
         $generated = [System.IO.Path]::GetFullPath((Join-Path $packageDirectory $name))
         if (-not $generated.StartsWith($packageDirectory + [System.IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { throw '临时数据清理范围无效。' }
@@ -56,16 +62,15 @@ FolderTrail · 径览 (Portable)
    - 100% portable, zero registry writes. Settings live in ./data/. To uninstall, quit from the tray and delete this folder.
 '@ | Set-Content -LiteralPath (Join-Path $packageDirectory 'README-QuickStart.txt') -Encoding utf8
 $exeHash = (Get-FileHash -LiteralPath (Join-Path $packageDirectory 'FolderTrail.exe') -Algorithm SHA256).Hash
-$dllPath = Join-Path $packageDirectory 'FolderTrail.dll'
-$appHash = if (Test-Path -LiteralPath $dllPath) { (Get-FileHash -LiteralPath $dllPath -Algorithm SHA256).Hash } else { $exeHash }
+
 @{
     version = $version
     flavor = $Flavor
     portable = $true
-    singleFile = (-not (Test-Path -LiteralPath $dllPath))
+    singleFile = $true
     includesUserSettingsOrLogs = $false
     executableSha256 = $exeHash
-    applicationSha256 = $appHash
+    applicationSha256 = $exeHash
 } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $packageDirectory 'package.json') -Encoding utf8
 $archive = Join-Path ([System.IO.Path]::GetFullPath($OutputDirectory)) ('FolderTrail-' + $version + '-' + $Flavor + '.zip')
 $temporaryArchive = $archive + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'

@@ -119,6 +119,10 @@ Requirements: **Windows 10/11** and **.NET 10 SDK**.
 .\check-source.ps1 -Mode Window
 .\check-source.ps1 -Mode Shell
 
+# Verify browsing separately, and compare directory, filter, and manual-order workloads
+.\check-source.ps1 -Mode Browse
+.\check-source.ps1 -Mode Folder
+
 # Build and verify an isolated portable zip archive
 .\package.ps1 -Verify
 ```

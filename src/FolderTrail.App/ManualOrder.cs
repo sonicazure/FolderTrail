@@ -17,9 +17,23 @@ internal static class ManualOrder
     internal static string[] Insert(string[] current, string[] moving, string[] before, int index)
     {
         var selected = new HashSet<string>(moving, StringComparer.OrdinalIgnoreCase);
-        var remaining = current.Where(name => !selected.Contains(name)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        string? anchor = before.Skip(Math.Clamp(index, 0, before.Length)).FirstOrDefault(name => !selected.Contains(name) && remaining.Contains(name, StringComparer.OrdinalIgnoreCase));
-        int at = anchor == null ? remaining.Count : remaining.FindIndex(name => string.Equals(name, anchor, StringComparison.OrdinalIgnoreCase));
+        var remaining = new List<string>(current.Length);
+        var positions = new Dictionary<string, int>(current.Length, StringComparer.OrdinalIgnoreCase);
+        foreach (string name in current)
+        {
+            if (!selected.Contains(name) && positions.TryAdd(name, remaining.Count))
+                remaining.Add(name);
+        }
+
+        int at = remaining.Count;
+        for (int position = Math.Clamp(index, 0, before.Length); position < before.Length; position++)
+        {
+            if (positions.TryGetValue(before[position], out int anchor))
+            {
+                at = anchor;
+                break;
+            }
+        }
         remaining.InsertRange(at, moving.Distinct(StringComparer.OrdinalIgnoreCase));
         return remaining.ToArray();
     }

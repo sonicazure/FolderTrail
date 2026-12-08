@@ -36,20 +36,22 @@ internal sealed class UndoStep(ShellChange change, string? signature, string? ta
 }
 internal sealed class FileOperations : IDisposable
 {
-    private readonly ShellWorker _worker = new();
+    private readonly Lazy<ShellWorker> _worker = new(() => new ShellWorker());
     private readonly Func<string, bool> _allowed;
     private readonly Stack<List<UndoStep>> _undo = new();
     private readonly string _journalRoot = Path.Combine(Paths.Data, "undo", Guid.NewGuid().ToString("N"));
-    internal int UndoCount => _undo.Count;
+    private int _undoCount;
+    internal int UndoCount => Volatile.Read(ref _undoCount);
     internal List<ShellChange> LastUndone { get; } = [];
     internal FileOperations(Func<string, bool> allowed) => _allowed = allowed;
-    internal Task<List<ShellChange>> ExecuteAsync(IReadOnlyList<ShellRequest> requests, nint owner) => _worker.Run(() => Execute(requests, owner));
-    internal Task DrainAsync() => _worker.Run(() => true);
-    internal Task RecordOrderUndoAsync(string folder, Func<bool> undo, bool attach) => _worker.Run(() =>
+    internal Task<List<ShellChange>> ExecuteAsync(IReadOnlyList<ShellRequest> requests, nint owner) => _worker.Value.Run(() => Execute(requests, owner));
+    internal Task DrainAsync() => _worker.IsValueCreated ? _worker.Value.Run(() => true) : Task.CompletedTask;
+    internal Task RecordOrderUndoAsync(string folder, Func<bool> undo, bool attach) => _worker.Value.Run(() =>
     {
         var step = new UndoStep(new(FileAction.Arrange, folder, null, null, 0), null, null, null, []) { CustomUndo = undo };
         if (attach && _undo.TryPeek(out var transaction)) transaction.Insert(0, step);
         else _undo.Push([step]);
+        Volatile.Write(ref _undoCount, _undo.Count);
         return true;
     });
     private List<ShellChange> Execute(IReadOnlyList<ShellRequest> requests, nint owner)
@@ -121,7 +123,11 @@ internal sealed class FileOperations : IDisposable
             }
             return completed;
         }
-        finally { if (steps.Count > 0) _undo.Push(steps); }
+        finally
+        {
+            if (steps.Count > 0) _undo.Push(steps);
+            Volatile.Write(ref _undoCount, _undo.Count);
+        }
     }
     private List<UndoRebase> CaptureRebases(ShellRequest request, string? expected, List<UndoStep> current)
     {
@@ -183,7 +189,7 @@ internal sealed class FileOperations : IDisposable
         if (copied.Count != 1 || copied[0].Actual == null) throw new IOException(I18n.T("error.undoBackupFailed"));
         return copied[0].Actual!;
     }
-    internal Task<bool> UndoAsync(nint owner, Func<string, bool> confirm) => _worker.Run(() => Undo(owner, confirm));
+    internal Task<bool> UndoAsync(nint owner, Func<string, bool> confirm) => _worker.Value.Run(() => Undo(owner, confirm));
     private bool Undo(nint owner, Func<string, bool> confirm)
     {
         LastUndone.Clear();
@@ -240,7 +246,9 @@ internal sealed class FileOperations : IDisposable
             if (change.Action == FileAction.Move || change.Action == FileAction.Rename) LastUndone.Add(new(change.Action, change.Actual!, change.Original, null, 0));
             if (change.Action == FileAction.Recycle) LastUndone.Add(new(FileAction.Move, change.Recycled!, change.Original, null, 0));
         }
-        _undo.Pop(); return true;
+        _undo.Pop();
+        Volatile.Write(ref _undoCount, _undo.Count);
+        return true;
     }
     private static void Require(List<ShellChange> changes) { if (changes.Count == 0) throw new OperationCanceledException(I18n.T("error.opIncomplete")); }
     private static void EnsureParent(string path, Func<string, bool> confirm)
@@ -254,11 +262,11 @@ internal sealed class FileOperations : IDisposable
     }
     internal Task ClearAsync()
     {
-        if (_undo.Count == 0 && !Directory.Exists(_journalRoot))
-            return Task.CompletedTask;
-        return _worker.Run(() =>
+        if (!_worker.IsValueCreated) return Task.CompletedTask;
+        return _worker.Value.Run(() =>
         {
             _undo.Clear();
+            Volatile.Write(ref _undoCount, 0);
             try { DeleteJournalDirectory(_journalRoot, Path.Combine(Paths.Data, "undo")); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { Paths.Log("Undo cache cleanup: " + error.Message); }
             return true;
@@ -351,5 +359,10 @@ internal sealed class FileOperations : IDisposable
         catch (IOException) { return "unverified:" + Guid.NewGuid().ToString("N"); }
         catch (UnauthorizedAccessException) { return "unverified:" + Guid.NewGuid().ToString("N"); }
     }
-    public void Dispose() { ClearAsync().GetAwaiter().GetResult(); _worker.Dispose(); }
+    public void Dispose()
+    {
+        if (!_worker.IsValueCreated) return;
+        ClearAsync().GetAwaiter().GetResult();
+        _worker.Value.Dispose();
+    }
 }

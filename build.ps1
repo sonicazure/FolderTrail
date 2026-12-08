@@ -57,10 +57,13 @@ try {
         } else { Join-Path $projectRoot 'app' }
         $running = Get-Process -Name FolderTrail -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Join-Path $appDir 'FolderTrail.exe') }
         if ($running) { throw '径览还在运行。请从托盘退出径览，再更新 app 文件夹。' }
-        # Clean stale loose runtime files from previous publishes while preserving user data/.
-        if (Test-Path -LiteralPath $appDir) {
-            Get-ChildItem -LiteralPath $appDir -Force | Where-Object { $_.Name -ne 'data' } | Remove-Item -Recurse -Force
+        if ((Test-Path -LiteralPath $appDir) -and
+            ((Get-Item -LiteralPath $appDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "The publish directory is a reparse point: $appDir"
         }
+        $artifactRoot = [IO.Path]::GetFullPath((Join-Path $projectRoot 'artifacts'))
+        $staging = Join-Path $artifactRoot ('publish-' + [Guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $staging | Out-Null
         $selfContained = if ($FrameworkDependent) { 'false' } else { 'true' }
         $publishArgs = @(
             'publish', (Join-Path $projectRoot 'src\FolderTrail.App\FolderTrail.App.csproj'),
@@ -71,18 +74,48 @@ try {
             '-p:EnableSingleFileAnalyzer=false',
             '-p:DebugType=none',
             '-p:DebugSymbols=false',
-            '-o', $appDir,
+            '-o', $staging,
             '--nologo'
         )
         if (-not $FrameworkDependent) {
             $publishArgs += '-p:IncludeNativeLibrariesForSelfExtract=true'
             $publishArgs += '-p:EnableCompressionInSingleFile=true'
         }
-        & $dotnetExe @publishArgs
-        if ($LASTEXITCODE -ne 0) { throw '发布未完成。' }
-        # Remove the redundant intermediate win-x64 publish tree under src/bin (~170 MB) while keeping net10.0-windows/ for check-source.ps1.
-        $publishIntermediate = Join-Path $projectRoot 'src\FolderTrail.App\bin\Release\net10.0-windows\win-x64'
-        if (Test-Path -LiteralPath $publishIntermediate) { Remove-Item -LiteralPath $publishIntermediate -Recurse -Force }
+        try {
+            & $dotnetExe @publishArgs
+            if ($LASTEXITCODE -ne 0) { throw '发布未完成。' }
+            $built = @(Get-ChildItem -LiteralPath $staging -File -Recurse)
+            $stagedExe = Join-Path $staging 'FolderTrail.exe'
+            if ($built.Count -ne 1 -or $built[0].FullName -ne $stagedExe -or $built[0].Length -eq 0) {
+                throw "Publish did not produce a standalone FolderTrail.exe: $staging"
+            }
+
+            New-Item -ItemType Directory -Path $appDir -Force | Out-Null
+            $target = Join-Path $appDir 'FolderTrail.exe'
+            $running = Get-Process -Name FolderTrail -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $target }
+            if ($running) { throw "Exit the running copy before replacing $target." }
+            if (Test-Path -LiteralPath $target) {
+                [IO.File]::Replace($stagedExe, $target, [NullString]::Value, $true)
+            } else {
+                [IO.File]::Move($stagedExe, $target)
+            }
+            Get-Item -LiteralPath $target | Select-Object FullName, Length
+        }
+        finally {
+            $checkedStaging = [IO.Path]::GetFullPath($staging)
+            if ($checkedStaging.StartsWith($artifactRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) -and
+                (Test-Path -LiteralPath $checkedStaging)) {
+                try { Remove-Item -LiteralPath $checkedStaging -Recurse -Force }
+                catch { Write-Warning "Could not remove temporary publish files at $checkedStaging. $($_.Exception.Message)" }
+            }
+        }
+        # Source checks continue to use the framework build without a runtime identifier.
+        $sourceBins = [IO.Path]::GetFullPath((Join-Path $projectRoot 'src\FolderTrail.App\bin\Release\net10.0-windows'))
+        $publishIntermediate = [IO.Path]::GetFullPath((Join-Path $sourceBins 'win-x64'))
+        if ($publishIntermediate.StartsWith($sourceBins + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) -and
+            (Test-Path -LiteralPath $publishIntermediate)) {
+            Remove-Item -LiteralPath $publishIntermediate -Recurse -Force
+        }
     }
 }
 finally {

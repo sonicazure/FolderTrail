@@ -12,28 +12,6 @@ internal static class Native
     [StructLayout(LayoutKind.Sequential)] internal struct POINT { public int X; public int Y; }
     [StructLayout(LayoutKind.Sequential)] internal struct RECT { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)] private struct MONITORINFO { public int Size; public RECT Monitor, Work; public uint Flags; }
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct MONITORINFOEX
-    {
-        public int Size;
-        public RECT Monitor, Work;
-        public uint Flags;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
-        public string DeviceName;
-    }
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct DEVMODE
-    {
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
-        public ushort dmSpecVersion, dmDriverVersion, dmSize, dmDriverExtra;
-        public uint dmFields;
-        public int dmPositionX, dmPositionY;
-        public uint dmDisplayOrientation, dmDisplayFixedOutput;
-        public short dmColor, dmDuplex, dmYResolution, dmTTOption, dmCollate;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
-        public ushort dmLogPixels;
-        public uint dmBitsPerPel, dmPelsWidth, dmPelsHeight, dmDisplayFlags, dmDisplayFrequency;
-    }
     [StructLayout(LayoutKind.Sequential)] internal struct MouseData { public POINT Point; public uint MouseDataValue, Flags, Time; public nint ExtraInfo; }
     [StructLayout(LayoutKind.Sequential)] internal struct KeyboardData { public uint Key, Scan, Flags, Time; public nint ExtraInfo; }
     [StructLayout(LayoutKind.Sequential)]
@@ -69,8 +47,6 @@ internal static class Native
     [DllImport("user32.dll")] private static extern nint MonitorFromPoint(POINT point, uint flags);
     [DllImport("user32.dll")] private static extern nint MonitorFromWindow(nint window, uint flags);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool GetMonitorInfo(nint monitor, ref MONITORINFO info);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool GetMonitorInfo(nint monitor, ref MONITORINFOEX info);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool EnumDisplaySettings(string? deviceName, int modeNum, ref DEVMODE devMode);
     [DllImport("user32.dll")] private static extern uint GetDpiForSystem();
     [DllImport("user32.dll")] private static extern uint GetDpiForWindow(nint window);
     [DllImport("shcore.dll")] private static extern int GetDpiForMonitor(nint monitor, int dpiType, out uint dpiX, out uint dpiY);
@@ -152,22 +128,6 @@ internal static class Native
         const int gwlStyle = -16;
         const long wsClipChildren = 0x02000000L;
         SetWindowLongPtr(window, gwlStyle, new nint(GetWindowLongPtr(window, gwlStyle).ToInt64() | wsClipChildren));
-    }
-    internal static int MonitorRefreshRate(ScreenPoint point)
-    {
-        try
-        {
-            nint monitor = MonitorFromPoint(new() { X = (int)Math.Round(point.X), Y = (int)Math.Round(point.Y) }, 2);
-            var info = new MONITORINFOEX { Size = Marshal.SizeOf<MONITORINFOEX>() };
-            if (monitor != 0 && GetMonitorInfo(monitor, ref info) && !string.IsNullOrEmpty(info.DeviceName))
-            {
-                var mode = new DEVMODE { dmSize = (ushort)Marshal.SizeOf<DEVMODE>() };
-                if (EnumDisplaySettings(info.DeviceName, -1, ref mode) && mode.dmDisplayFrequency >= 60)
-                    return Math.Clamp((int)mode.dmDisplayFrequency, 60, 144);
-            }
-        }
-        catch { }
-        return 60;
     }
     internal static bool IsPassiveOverlay(nint window) => (GetWindowLongPtr(window, -20) & 0x080000A0) == 0x080000A0;
     internal static void SendToBack(nint window) => SetWindowPos(window, 1, 0, 0, 0, 0, 0x0010 | 0x0001 | 0x0002);

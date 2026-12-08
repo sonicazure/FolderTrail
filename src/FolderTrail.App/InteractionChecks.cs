@@ -16,7 +16,7 @@ namespace FolderTrail;
 
 internal sealed partial class BrowserController
 {
-    internal async Task<bool> RunInteractionChecksAsync()
+    internal async Task<bool> RunInteractionChecksAsync(bool browsingOnly, string reportName)
     {
         var checks = new List<object>();
         var performance = new List<object>();
@@ -28,6 +28,8 @@ internal sealed partial class BrowserController
         try
         {
             await RunDesktopGestureChecksAsync(Check);
+            await RunBrowsingPipelineChecksAsync(Check);
+            if (browsingOnly) return true;
             if (Application.Current.MainWindow is LauncherWindow launcher)
             {
                 string beforeConsoleTheme = Palette.Theme, beforeConsoleTone = Palette.Tone;
@@ -203,7 +205,7 @@ internal sealed partial class BrowserController
                     Check($"{grid}: committed desktop root opens on release using prefetched entries and closes old history", FileOperations.Same(_session.Root, nextRoot) && _windows[0].EntryCount > 0 && _files.UndoCount == 0);
                     // Restore the original four-level scene for the sibling and preview checks.
                     _rootAnchor = oldAnchor; _session.Restore(before.Select(view => view.State).ToList()); CloseWindowsFrom(0);
-                    foreach (var view in before) { var restored = CreateWindow(_windows.Count); restored.SourceRow = view.SourceRow; _windows.Add(restored); restored.Place(view.Bounds, view.ActualDirection); restored.Reveal(view.State.Direction); }
+                    foreach (var view in before) { var restored = CreateWindow(_windows.Count); restored.SourceRow = view.SourceRow; _windows.Add(restored); restored.Place(view.Bounds, view.ActualDirection); restored.Reveal(); }
                     foreach (var window in _windows.ToArray()) await window.Ready;
                     RefreshBranchHighlights();
                 }
@@ -574,7 +576,7 @@ internal sealed partial class BrowserController
                 double checkScale = Native.Scale;
                 var tallDesktopItem = new ScreenRect(260 * checkScale, 80 * checkScale, 76 * checkScale, 180 * checkScale);
                 var desktopIconAnchor = DesktopResolver.ComputeIconAnchor(tallDesktopItem, checkScale);
-                OpenRoot(Paths.DemoRoot, desktopIconAnchor, ExpandDirection.Down, true, hitBounds: tallDesktopItem, activateOnOpen: false);
+                OpenRoot(Paths.DemoRoot, desktopIconAnchor, ExpandDirection.Down, true, hitBounds: tallDesktopItem, fromDesktop: true);
                 await _windows[0].Ready;
                 var openedCard = _windows[0].CardBounds;
                 Check("1.5.1 downward expansion starts tightly below real folder icon silhouette instead of below long multi-line filename",
@@ -829,7 +831,7 @@ internal sealed partial class BrowserController
             _checking = false;
             CloseAllPinnedPreviews();
             Dismiss(); Directory.CreateDirectory(Path.Combine(Paths.ProjectRoot, "artifacts"));
-            File.WriteAllText(Path.Combine(Paths.ProjectRoot, "artifacts", "interaction-checks.json"), JsonSerializer.Serialize(new { build = CheckBuild.Identity, recordedAtUtc = DateTimeOffset.UtcNow, root = Paths.DemoRoot, data = Paths.Data, isolatedFixtures = Paths.CheckBase != null, checks, performance, error, note = "Real background WPF windows and file watchers with private temporary fixtures; controller-driven gestures, not physical mouse hold validation." }, new JsonSerializerOptions { WriteIndented = true }));
+            File.WriteAllText(Path.Combine(Paths.ProjectRoot, "artifacts", reportName), JsonSerializer.Serialize(new { build = CheckBuild.Identity, recordedAtUtc = DateTimeOffset.UtcNow, root = Paths.DemoRoot, data = Paths.Data, isolatedFixtures = Paths.CheckBase != null, checks, performance, error, note = "Real background WPF windows and file watchers with private temporary fixtures; controller-driven gestures, not physical mouse hold validation." }, new JsonSerializerOptions { WriteIndented = true }));
         }
         return error == null;
     }
@@ -879,10 +881,24 @@ internal sealed partial class BrowserController
             _preferences.AutoHideMilliseconds = 700;
             OpenReleasedDesktopDrag(press, new DesktopHit(Paths.DemoRoot, anchor, anchor));
             var panel = _windows.Single();
+            check("a desktop drag requests the topmost window band without pinning the trail",
+                NeedsTopmostBand && !Pinned && !WantsTopmost);
+            ReleaseDesktopLayer();
+            check("leaving the desktop restores the normal window band", !NeedsTopmostBand);
+            OpenRoot(Paths.DemoRoot, anchor, ExpandDirection.Right, manual: true, fromDesktop: true, gestureId: press.Generation);
+            check("dragging the same folder again restores its desktop presentation",
+                ReferenceEquals(_windows.Single(), panel) && NeedsTopmostBand);
+            SetPinMode(PinMode.Topmost);
+            ReleaseDesktopLayer();
+            check("leaving the desktop preserves an explicit topmost pin", NeedsTopmostBand && WantsTopmost);
+            SetPinMode(PinMode.None);
+            check("unpinning after leaving the desktop restores the normal band", !NeedsTopmostBand);
             check("a delayed outside click from an older gesture cannot close the new root",
                 OutsidePressStillApplies(panel, press.Generation) && !OutsidePressStillApplies(panel, press.Generation - 1));
             check("the released drag shows its root before enumeration completes",
                 panel.IsVisible && panel.Opacity > 0 && !panel.Ready.IsCompleted && FileOperations.Same(panel.State.Path, Paths.DemoRoot));
+            check("the title appears immediately without a loading message or an interactive blank list",
+                !panel.IsShowingLoadingMessage && !panel.IsContentInteractive);
             var outside = new ScreenPoint(-9999, -9999);
             if (!panel.HasPresentedContent)
                 check("auto-hide ignores time before the first rendered frame",
@@ -890,14 +906,65 @@ internal sealed partial class BrowserController
             await Task.Delay(2050);
             check("the first frame appears while the folder read is still pending after two seconds",
                 panel.HasPresentedContent && panel.Opacity >= .99 && !panel.Ready.IsCompleted);
+            check("a genuinely slow directory displays the delayed loading message",
+                panel.IsShowingLoadingMessage && !panel.IsContentInteractive);
             check("700ms auto-hide leaves the loading panel open while the pointer stays inside",
                 !EvaluateAutoHideAt(panel.CardBounds.Center, 3100) && !EvaluateAutoHideAt(panel.CardBounds.Center, 4100));
             PanelWindow.CheckReadDelayMilliseconds = 0;
             await panel.Ready.WaitAsync(TimeSpan.FromSeconds(5));
             check("the original visible panel receives the folder contents", _windows.Count == 1
-                && ReferenceEquals(_windows[0], panel) && panel.EntryCount > 0);
+                && ReferenceEquals(_windows[0], panel) && panel.EntryCount > 0 && panel.IsContentInteractive && !panel.IsShowingLoadingMessage);
             check("700ms auto-hide still closes the rendered panel after the pointer leaves",
                 !EvaluateAutoHideAt(outside, 4200) && EvaluateAutoHideAt(outside, 4900));
+            var prefetched = FolderPrefetch.Start(Paths.DemoRoot, _preferences);
+            await prefetched.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            OpenRoot(Paths.DemoRoot, anchor, ExpandDirection.Right, true, prefetched: prefetched);
+            panel = _windows.Single();
+            check("a prefetched directory opens with populated rows and the final height",
+                panel.EntryCount > 0 && panel.IsContentInteractive && !panel.IsShowingLoadingMessage
+                && Math.Abs(panel.ScreenBounds.Height - panel.LayoutSize.Height) <= 2);
+
+            await panel.Ready;
+            string childPath = Directory.EnumerateDirectories(Paths.DemoRoot).First();
+            var childAnchor = panel.ItemBounds(childPath) ?? panel.HeaderBounds;
+            bool animationEnabled = _preferences.Animations && SystemParameters.ClientAreaAnimation;
+            PanelWindow.CheckReadDelayMilliseconds = 150;
+            OpenChild(panel, childPath, childAnchor, ExpandDirection.Right, true);
+            var child = _windows[1];
+            check("a slow child starts the opening slide before its rows are read",
+                child.IsVisible && !child.Ready.IsCompleted && child.IsOpeningSlideActive == animationEnabled);
+            await Task.Delay(_preferences.AnimationMilliseconds + 100);
+            check("the child slide finishes independently of a slow directory read",
+                !child.IsOpeningSlideActive && !child.Ready.IsCompleted && !child.IsContentInteractive);
+            PanelWindow.CheckReadDelayMilliseconds = 0;
+            await child.Ready.WaitAsync(TimeSpan.FromSeconds(5));
+            check("the slow child fills the same panel after its opening motion", child.IsContentInteractive);
+            check("new rows use the direction slide after a cold read", child.IsContentSlideActive == animationEnabled);
+            await Task.Delay(170);
+            check("the content slide settles and keeps the rows interactive", !child.IsContentSlideActive && child.IsContentInteractive);
+            CollapseDeepest(restoreParentFocus: false);
+
+            var fastChild = FolderPrefetch.Start(childPath, _preferences);
+            await fastChild.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            OpenChild(panel, childPath, childAnchor, ExpandDirection.Right, true, prefetched: fastChild);
+            check("a prefetched child uses the same opening slide", _windows[1].IsContentInteractive
+                && _windows[1].IsOpeningSlideActive == animationEnabled);
+
+            var hint = EnsureHint();
+            try
+            {
+                hint.BeginGesture(false, "OrbitalArc", "Aqua", anchor, anchor.Center,
+                    new(anchor.Center.X + 42, anchor.Center.Y), ExpandDirection.Right, snap: true);
+                var hintBounds = hint.ScreenBounds;
+                await Task.Delay(130);
+                for (int offset = 43; offset <= 62; offset++)
+                    hint.QueueVector(anchor, anchor.Center, new(anchor.Center.X + offset, anchor.Center.Y), ExpandDirection.Right);
+                await Task.Delay(70);
+                var frame = (DrawingVisual)VisualTreeHelper.GetChild(hint.ArrowVisual, 0);
+                check("the gesture draws moving frames without repositioning its overlay for the same anchor",
+                    hint.ScreenBounds == hintBounds && !frame.ContentBounds.IsEmpty);
+            }
+            finally { hint.HideGesture(); }
         }
         finally
         {

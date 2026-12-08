@@ -119,6 +119,10 @@
 .\check-source.ps1 -Mode Window
 .\check-source.ps1 -Mode Shell
 
+# 分别验证浏览交互、目录读取和排序，并记录比较数据
+.\check-source.ps1 -Mode Browse
+.\check-source.ps1 -Mode Folder
+
 # 打包并在隔离目录中验证便携 zip 包
 .\package.ps1 -Verify
 ```

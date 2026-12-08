@@ -3,36 +3,42 @@ using System.Text;
 
 namespace FolderTrail.Core;
 
-/// <summary>
-/// Fast, high-precision matcher for type-to-filter in a single directory panel.
-/// Supports case-insensitive substring, contiguous Pinyin initials (+ alphanumeric),
-/// and space-separated multi-token AND queries without noisy far-apart subsequence hits.
-/// </summary>
 public static class EntryFilter
 {
     public static bool Matches(string name, string query, Func<char, char?>? initialResolver = null)
     {
-        if (string.IsNullOrWhiteSpace(query)) return true;
-        if (string.IsNullOrEmpty(name)) return false;
+        string? initials = null;
+        return new Query(query).Matches(name, ref initials, initialResolver);
+    }
 
-        string trimmed = query.Trim();
-        if (trimmed.Length == 0) return true;
+    public sealed class Query
+    {
+        private readonly string _text;
+        private readonly (string Text, string Initials)[] _tokens;
 
-        // 1. Direct full-query substring match.
-        if (name.Contains(trimmed, StringComparison.OrdinalIgnoreCase)) return true;
-
-        string initials = BuildInitials(name, initialResolver);
-
-        // 2. Space-separated multi-token AND match (each token matches either raw name or contiguous initials).
-        string[] tokens = trimmed.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-        foreach (string token in tokens)
+        public Query(string? text)
         {
-            if (name.Contains(token, StringComparison.OrdinalIgnoreCase)) continue;
-            string normalizedToken = NormalizeToken(token);
-            if (normalizedToken.Length == 0 || !initials.Contains(normalizedToken, StringComparison.OrdinalIgnoreCase))
-                return false;
+            _text = text?.Trim() ?? "";
+            string[] words = _text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            _tokens = Array.ConvertAll(words, word => (word, NormalizeToken(word)));
         }
-        return true;
+
+        // Keep the initials cache with the name for repeated queries against the same directory entry.
+        public bool Matches(string name, ref string? initials, Func<char, char?>? initialResolver = null)
+        {
+            if (_text.Length == 0) return true;
+            if (string.IsNullOrEmpty(name)) return false;
+            if (name.Contains(_text, StringComparison.OrdinalIgnoreCase)) return true;
+
+            foreach (var token in _tokens)
+            {
+                if (name.Contains(token.Text, StringComparison.OrdinalIgnoreCase)) continue;
+                if (token.Initials.Length == 0) return false;
+                initials ??= BuildInitials(name, initialResolver);
+                if (!initials.Contains(token.Initials, StringComparison.OrdinalIgnoreCase)) return false;
+            }
+            return true;
+        }
     }
 
     public static string BuildInitials(string text, Func<char, char?>? initialResolver = null)
@@ -42,13 +48,9 @@ public static class EntryFilter
         foreach (char ch in text)
         {
             if (char.IsAsciiLetterOrDigit(ch))
-            {
                 builder.Append(char.ToLowerInvariant(ch));
-            }
             else if (initialResolver != null && initialResolver(ch) is { } initial)
-            {
                 builder.Append(char.ToLowerInvariant(initial));
-            }
         }
         return builder.ToString();
     }

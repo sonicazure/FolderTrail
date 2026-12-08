@@ -7,7 +7,7 @@
     <ApplicationIcon>Assets\FolderTrail.ico</ApplicationIcon>
     <AssemblyName>FolderTrail</AssemblyName>
     <StartupObject>FolderTrail.Program</StartupObject>
-    <Version>1.7.2</Version>
+    <Version>2.0.2</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <SatelliteResourceLanguages>zh-Hans;en</SatelliteResourceLanguages>
   </PropertyGroup>

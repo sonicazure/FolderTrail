@@ -1,4 +1,4 @@
-﻿param([ValidateSet('Window', 'Shell')][string]$Mode = 'Window')
+﻿param([ValidateSet('Window', 'Shell', 'Browse', 'Folder')][string]$Mode = 'Window')
 $ErrorActionPreference = 'Stop'
 # Compile and inherit the complete runtime environment from the supported entry point.
 & (Join-Path $PSScriptRoot 'build.ps1')
@@ -17,8 +17,14 @@ else {
 }
 $compiledDirectory = Join-Path $PSScriptRoot 'src\FolderTrail.App\bin\Release\net10.0-windows'
 $compiledDll = Join-Path $compiledDirectory 'FolderTrail.dll'
-$flag = if ($Mode -eq 'Window') { '--interaction-check' } else { '--shell-check' }
-$reportName = if ($Mode -eq 'Window') { 'interaction-checks.json' } else { 'shell-checks.json' }
+$checkMode = switch ($Mode) {
+    'Window' { @{ Flag = '--interaction-check'; Report = 'interaction-checks.json' } }
+    'Shell' { @{ Flag = '--shell-check'; Report = 'shell-checks.json' } }
+    'Browse' { @{ Flag = '--browse-check'; Report = 'browse-checks.json' } }
+    'Folder' { @{ Flag = '--folder-check'; Report = 'folder-checks.json' } }
+}
+$flag = $checkMode.Flag
+$reportName = $checkMode.Report
 $startedUtc = [DateTime]::UtcNow
 $check = Start-Process -FilePath $dotnetExe -ArgumentList ('"' + $compiledDll + '" ' + $flag) -WindowStyle Hidden -PassThru -Wait
 $reportPath = Join-Path $compiledDirectory ('artifacts\' + $reportName)
