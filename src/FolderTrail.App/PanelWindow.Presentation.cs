@@ -37,6 +37,7 @@ internal sealed partial class PanelWindow
         if (direction != null) ActualDirection = direction.Value;
         _physicalBounds = rect;
         double scale = Native.ScaleForPoint(rect.Center);
+        UpdateFolioGeometry(rect.Width / scale - 2 * ShadowMargin, rect.Height / scale - 2 * ShadowMargin);
         nint hwnd = new WindowInteropHelper(this).Handle;
         if (hwnd != 0) Native.SetWindowBoundsPhysical(hwnd, rect);
         else { Width = rect.Width / scale; Height = rect.Height / scale; Left = rect.X / scale; Top = rect.Y / scale; }

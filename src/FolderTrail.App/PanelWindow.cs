@@ -24,7 +24,9 @@ namespace FolderTrail;
 internal sealed partial class PanelWindow : Window
 {
     internal const double ShadowMargin = 6;
-    private const double HeaderHeight = 64;
+    private const double TabHeight = FolioGeometry.DefaultTabHeight;
+    private const double FooterHeight = 26;
+    private const double HeaderHeight = TabHeight;
     private const int LoadingMessageDelayMilliseconds = 280;
     private const int ContentFadeMilliseconds = 110;
     private static DataTemplate? _listItemTemplate;
@@ -33,9 +35,19 @@ internal sealed partial class PanelWindow : Window
     private Preferences _preferences;
     private readonly ListBox _list;
     private readonly Grid _contentHost;
-    private readonly Border _card;
-    private readonly Border _header;
-    private readonly Border _shadowLayer;
+    private readonly Grid _card;
+    private readonly Grid _header;
+    private readonly Grid _tabHost;
+    private readonly Border _tabDot;
+    private readonly Border _pillHost;
+    private readonly Grid _shadowLayer;
+    private readonly Border _shadowTabRect;
+    private readonly Border _shadowBodyRect;
+    private readonly Grid _shellLayer;
+    private readonly System.Windows.Shapes.Path _surfaceBasePath;
+    private readonly Border _footerBackdrop;
+    private readonly System.Windows.Shapes.Path _rimPath;
+    private readonly System.Windows.Shapes.Path _pinTopArc;
     private readonly Canvas _inlineLayer;
     private readonly Button _pinButton;
     private readonly System.Windows.Shapes.Path _pinGlyph;
@@ -43,6 +55,8 @@ internal sealed partial class PanelWindow : Window
     private readonly Button _moreButton;
     private readonly Button _closeButton;
     private readonly TextBlock _titleBlock;
+    private readonly TextBlock _parentBlock;
+    private readonly StackPanel _emptyState;
     private readonly TextBlock _emptyHint;
     private readonly Border _filterBar;
     private readonly TextBox _filterBox;
@@ -50,6 +64,10 @@ internal sealed partial class PanelWindow : Window
     private readonly TextBlock _filterCount;
     private readonly TextBlock _count;
     private bool _elevated;
+    private bool _dropPanelHighlighted;
+    private bool _pointerInsideCard;
+    private double _measuredTabWidth;
+    private double _lastGeoWidth, _lastGeoHeight;
     private bool _filterOpen;
     private bool _syncingFilterBox;
     private bool _imeComposing;
@@ -126,7 +144,7 @@ internal sealed partial class PanelWindow : Window
     private bool _pressedWasSelected;
     private FileEntry? _pendingDeselect;
     private (string Target, bool Copy)? _desktopDrop;
-    private double _naturalHeight = HeaderHeight + 80;
+    private double _naturalHeight = TabHeight + FooterHeight + 80;
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal Task Ready => _ready.Task;
     internal int DesktopGestureId { get; set; }
@@ -146,7 +164,7 @@ internal sealed partial class PanelWindow : Window
     internal int Level { get; }
     internal LevelState State { get; }
     internal int EntryCount { get; private set; }
-    internal Color CardColor => (_card.Background as SolidColorBrush)?.Color ?? default;
+    internal Color CardColor => (_surfaceBasePath.Fill as SolidColorBrush)?.Color ?? default;
     internal Color ScrollbarColor => (VisualDescendants(_list).OfType<Thumb>().FirstOrDefault()?.Background as SolidColorBrush)?.Color ?? default;
     internal double ScrollableHeight => FindScroll()?.ScrollableHeight ?? 0;
     internal bool HeaderButtonsUseHandCursor => _pinButton.Cursor == Cursors.Hand && _moreButton.Cursor == Cursors.Hand && _closeButton.Cursor == Cursors.Hand;
@@ -181,22 +199,27 @@ internal sealed partial class PanelWindow : Window
                 Background = Brushes.Transparent,
                 ItemTemplate = MakeTemplate(false),
                 ItemContainerStyle = PanelStyles.Row(false, 288, 4),
-                ItemsSource = new[] { new FileEntry("C:\\WarmUp", "径览预热", true, ShellIcons.For("", true)) }
+                ItemsSource = new[]
+                {
+                    new FileEntry("C:\\WarmUp", "径览预热", true, ShellIcons.For("", true)),
+                    new FileEntry("C:\\WarmUp.txt", "径览预热.txt", false, ShellIcons.For("", false, true))
+                }
             };
             list.Resources.Add(typeof(ScrollBar), PanelStyles.Scrollbar());
-            var headerBtn = new Button { Style = PanelStyles.HeaderButton(), Content = "×" };
-            var shadow = new Border
+            var headerBtn = new Button { Style = PanelStyles.PillButton(), Content = "×" };
+            var warmGeo = FolioGeometry.Build(276, 148, 112);
+            var shadow = new System.Windows.Shapes.Path
             {
                 Margin = new Thickness(ShadowMargin),
-                CornerRadius = new CornerRadius(9),
-                Background = Palette.Background,
+                Data = warmGeo.Outer,
+                Fill = Palette.Background,
                 CacheMode = new BitmapCache { RenderAtScale = Native.Scale },
-                Effect = new DropShadowEffect { BlurRadius = 16, ShadowDepth = 4, Opacity = 0.22, Color = Colors.Black }
+                Effect = new DropShadowEffect { BlurRadius = 18, ShadowDepth = 5, Opacity = 0.22, Color = Colors.Black }
             };
             var card = new Border
             {
                 Margin = new Thickness(ShadowMargin),
-                CornerRadius = new CornerRadius(9),
+                CornerRadius = new CornerRadius(12),
                 Background = Palette.Background,
                 BorderBrush = Palette.ActiveBorder,
                 BorderThickness = new Thickness(1),
@@ -238,7 +261,7 @@ internal sealed partial class PanelWindow : Window
         _elevated = initiallyElevated;
         ActualDirection = state.Direction;
         Title = I18n.F("panel.title", Paths.DisplayName(state.Path));
-        Width = preferences.PanelWidth + 2 * ShadowMargin; Height = HeaderHeight + 80;
+        Width = preferences.PanelWidth + 2 * ShadowMargin; Height = TabHeight + FooterHeight + 80;
         WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize; AllowsTransparency = true;
         ShowInTaskbar = Program.UiCheck && !controller.Checking; ShowActivated = false; Topmost = controller.ShouldPanelsBeTopmost;
         Background = Brushes.Transparent; Foreground = Palette.Foreground;
@@ -246,29 +269,93 @@ internal sealed partial class PanelWindow : Window
         Typography.Apply(this);
         UseLayoutRounding = true; SnapsToDevicePixels = true;
 
-        _card = new Border
+        // Fast native rounded-rectangle Folio shadow silhouette (matches tab + recessed body under Gaussian blur without Bezier shader overhead).
+        _shadowTabRect = new Border
         {
-            Margin = new Thickness(ShadowMargin), CornerRadius = new CornerRadius(9),
-            BorderThickness = new Thickness(1), BorderBrush = initiallyElevated ? Palette.ActiveBorder : Palette.Border, Background = Palette.Background,
-            RenderTransform = _slide
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Top,
+            Height = TabHeight + 12,
+            CornerRadius = new CornerRadius(FolioGeometry.TabRadius, FolioGeometry.TabRadius, 0, 0),
+            Background = Palette.Background,
+            IsHitTestVisible = false
         };
-        var layers = new Grid();
-        _shadowLayer = new Border
+        _shadowBodyRect = new Border
+        {
+            Margin = new Thickness(0, TabHeight, 0, 0),
+            CornerRadius = new CornerRadius(0, FolioGeometry.OuterRadius, FolioGeometry.OuterRadius, FolioGeometry.OuterRadius),
+            Background = Palette.Background,
+            IsHitTestVisible = false
+        };
+        _shadowLayer = new Grid
         {
             Margin = new Thickness(ShadowMargin),
-            CornerRadius = new CornerRadius(9),
-            Background = Palette.Background,
             IsHitTestVisible = false,
             RenderTransform = _slide,
             CacheMode = new BitmapCache { RenderAtScale = Native.Scale },
             Effect = new DropShadowEffect
             {
-                BlurRadius = initiallyElevated ? 16 : 10,
+                BlurRadius = initiallyElevated ? 14 : 9,
                 ShadowDepth = initiallyElevated ? 4 : 2,
-                Opacity = initiallyElevated ? (Palette.Dark ? 0.36 : 0.22) : (Palette.Dark ? 0.22 : 0.14),
+                Opacity = initiallyElevated ? (Palette.Dark ? 0.40 : 0.22) : (Palette.Dark ? 0.24 : 0.13),
                 Color = Colors.Black
             }
         };
+        _shadowLayer.Children.Add(_shadowTabRect);
+        _shadowLayer.Children.Add(_shadowBodyRect);
+
+        // Folio continuous S-curve surface + directional gradient border (single combined path),
+        // native rounded footer backdrop (zero clip overhead), and 1px top rim light.
+        _card = new Grid
+        {
+            Margin = new Thickness(ShadowMargin),
+            Background = Brushes.Transparent,
+            RenderTransform = _slide
+        };
+        _surfaceBasePath = new System.Windows.Shapes.Path
+        {
+            Fill = Palette.Background,
+            Stroke = Palette.CreateFolioBorderBrush(initiallyElevated, false),
+            StrokeThickness = 1,
+            IsHitTestVisible = false
+        };
+        _footerBackdrop = new Border
+        {
+            Height = FooterHeight,
+            Margin = new Thickness(1, 0, 1, 1),
+            CornerRadius = new CornerRadius(0, 0, FolioGeometry.OuterRadius - 1, FolioGeometry.OuterRadius - 1),
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Background = Palette.FolioFooterBackground,
+            BorderBrush = Palette.Border,
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            IsHitTestVisible = false
+        };
+        _rimPath = new System.Windows.Shapes.Path
+        {
+            Stroke = Palette.CreateFolioRimBrush(),
+            StrokeThickness = 1,
+            IsHitTestVisible = false
+        };
+        _pinTopArc = new System.Windows.Shapes.Path
+        {
+            Stroke = Palette.Accent,
+            StrokeThickness = 2,
+            StrokeStartLineCap = PenLineCap.Round,
+            StrokeEndLineCap = PenLineCap.Round,
+            Visibility = Visibility.Collapsed,
+            IsHitTestVisible = false
+        };
+
+        _shellLayer = new Grid
+        {
+            IsHitTestVisible = false
+        };
+        _shellLayer.Children.Add(_surfaceBasePath);
+        _shellLayer.Children.Add(_footerBackdrop);
+        _shellLayer.Children.Add(_rimPath);
+        _shellLayer.Children.Add(_pinTopArc);
+        _card.Children.Add(_shellLayer);
+
+        var layers = new Grid();
         layers.Children.Add(_shadowLayer);
         layers.Children.Add(_card);
         _inlineLayer = new Canvas { Background = Brushes.Transparent, Visibility = Visibility.Collapsed, RenderTransform = _slide, Margin = new Thickness(ShadowMargin) };
@@ -278,50 +365,71 @@ internal sealed partial class PanelWindow : Window
         {
             nint hwnd = new WindowInteropHelper(this).Handle;
             if (_physicalBounds is { } pending) Native.SetWindowBoundsPhysical(hwnd, pending);
-            _shadowLayer.CacheMode = new BitmapCache { RenderAtScale = Native.ScaleForWindow(hwnd) };
+            double scale = Native.ScaleForWindow(hwnd);
+            _shadowLayer.CacheMode = new BitmapCache { RenderAtScale = scale };
+            UpdateFolioGeometry();
         };
 
-        var dock = new DockPanel(); _card.Child = dock; Content = new AdornerDecorator { Child = layers };
+        var dock = new DockPanel();
+        _card.Children.Add(dock);
+        Content = new AdornerDecorator { Child = layers };
 
-        // Compact draggable header: folder name, concise summary, overflow menu and single-level close button.
-        var header = _header = new Border
+        // Top Folio zone: left adaptive folder tab + right floating concentric action pill.
+        var header = _header = new Grid
         {
-            Height = HeaderHeight, Background = Palette.Header,
-            CornerRadius = new CornerRadius(8, 8, 0, 0), BorderBrush = Palette.Border,
-            BorderThickness = new Thickness(0, 0, 0, 1)
+            Height = TabHeight,
+            Background = Brushes.Transparent
         };
         header.MouseLeftButtonDown += OnHeaderMouseDown;
-        var headerGrid = new Grid { Margin = new Thickness(13, 10, 8, 8) };
-        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2) });
-        headerGrid.ColumnDefinitions.Add(new ColumnDefinition());
-        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        headerGrid.Children.Add(new Border { Background = Palette.Accent, CornerRadius = new CornerRadius(1), Margin = new Thickness(0, 1, 0, 1) });
 
-        var details = new StackPanel { Margin = new Thickness(10, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center };
-        Grid.SetColumn(details, 1); headerGrid.Children.Add(details);
-        _titleBlock = new TextBlock { Text = Paths.DisplayName(state.Path), FontSize = 13.5, FontWeight = Typography.HeadingWeight, TextTrimming = TextTrimming.CharacterEllipsis };
-        details.Children.Add(_titleBlock);
-        _count = new TextBlock { Foreground = Palette.Muted, FontSize = 10.5, Margin = new Thickness(0, 3, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis, Text = I18n.T("panel.loading"), Visibility = Visibility.Hidden };
-        details.Children.Add(_count);
+        _tabDot = new Border
+        {
+            Width = initiallyElevated ? 6.5 : 5.5,
+            Height = initiallyElevated ? 6.5 : 5.5,
+            CornerRadius = new CornerRadius(4),
+            Background = initiallyElevated ? Palette.Accent : Palette.Muted,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 7, 0)
+        };
+        _titleBlock = new TextBlock
+        {
+            Text = Paths.DisplayName(state.Path),
+            FontSize = 12.5,
+            FontWeight = Typography.HeadingWeight,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var tabRow = new DockPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 1, 14, 0) };
+        DockPanel.SetDock(_tabDot, Dock.Left);
+        tabRow.Children.Add(_tabDot);
+        tabRow.Children.Add(_titleBlock);
+        _tabHost = new Grid
+        {
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Height = TabHeight,
+            Cursor = Cursors.SizeAll
+        };
+        _tabHost.Children.Add(tabRow);
+        header.Children.Add(_tabHost);
 
-        var buttonStyle = PanelStyles.HeaderButton();
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, -1, 0, 0) };
+        var buttonStyle = PanelStyles.PillButton();
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
 
-        // Unified 1.35px stroke-weight minimalist vector glyphs for Pin (3-state: None / Desktop / Topmost), More, and Close.
+        // Unified 1.25px stroke-weight minimalist vector glyphs for Pin (3-state: None / Desktop / Topmost), More, and Close.
         _pinGlyph = new System.Windows.Shapes.Path
         {
-            Width = 12, Height = 12, Stretch = Stretch.Uniform,
+            Width = 11.5, Height = 11.5, Stretch = Stretch.Uniform,
             Data = Geometry.Parse("M7.5,1.5 L10.5,4.5 L8.6,6.4 L9.2,9.2 L7.8,10.2 L5.8,8.2 L2.2,11.8 M5.8,8.2 L3.8,6.2 L4.8,4.8 L7.6,5.4 L7.5,1.5"),
-            StrokeThickness = 1.35, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round,
+            StrokeThickness = 1.25, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round,
             RenderTransformOrigin = new Point(0.5, 0.5)
         };
         _pinTopBar = new Border
         {
-            Width = 11, Height = 1.6, CornerRadius = new CornerRadius(0.8),
+            Width = 9.5, Height = 1.4, CornerRadius = new CornerRadius(0.7),
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top,
-            Margin = new Thickness(0, -2.5, 0, 0), Visibility = Visibility.Collapsed
+            Margin = new Thickness(0, -1.5, 0, 0), Visibility = Visibility.Collapsed
         };
-        var pinVisual = new Grid { Width = 14, Height = 15, ClipToBounds = false };
+        var pinVisual = new Grid { Width = 13, Height = 13, ClipToBounds = false };
         pinVisual.Children.Add(_pinTopBar);
         pinVisual.Children.Add(_pinGlyph);
         _pinButton = new Button { Content = pinVisual, Style = buttonStyle };
@@ -340,10 +448,10 @@ internal sealed partial class PanelWindow : Window
 
         var moreGlyph = new System.Windows.Shapes.Path
         {
-            Width = 12, Height = 12, Stretch = Stretch.Uniform,
-            Data = Geometry.Parse("M2,6 A1.1,1.1 0 1 1 2,5.99 Z M6,6 A1.1,1.1 0 1 1 6,5.99 Z M10,6 A1.1,1.1 0 1 1 10,5.99 Z")
+            Width = 11, Height = 11, Stretch = Stretch.Uniform,
+            Data = Geometry.Parse("M2,6 A1.05,1.05 0 1 1 2,5.99 Z M6,6 A1.05,1.05 0 1 1 6,5.99 Z M10,6 A1.05,1.05 0 1 1 10,5.99 Z")
         };
-        _moreButton = new Button { Content = moreGlyph, Style = buttonStyle, Margin = new Thickness(2, 0, 0, 0) };
+        _moreButton = new Button { Content = moreGlyph, Style = buttonStyle, Margin = new Thickness(1, 0, 0, 0) };
         moreGlyph.SetBinding(System.Windows.Shapes.Shape.FillProperty, new Binding("Foreground") { Source = _moreButton });
         System.Windows.Automation.AutomationProperties.SetName(_moreButton, I18n.T("panel.moreAccessible"));
         _moreButton.Click += (_, _) =>
@@ -356,11 +464,11 @@ internal sealed partial class PanelWindow : Window
 
         var closeGlyph = new System.Windows.Shapes.Path
         {
-            Width = 10, Height = 10, Stretch = Stretch.Uniform,
+            Width = 9, Height = 9, Stretch = Stretch.Uniform,
             Data = Geometry.Parse("M1.5,1.5 L8.5,8.5 M8.5,1.5 L1.5,8.5"),
-            StrokeThickness = 1.35, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round
+            StrokeThickness = 1.3, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round
         };
-        _closeButton = new Button { Content = closeGlyph, Style = buttonStyle, Margin = new Thickness(2, 0, 0, 0) };
+        _closeButton = new Button { Content = closeGlyph, Style = buttonStyle, Margin = new Thickness(1, 0, 0, 0) };
         closeGlyph.SetBinding(System.Windows.Shapes.Shape.StrokeProperty, new Binding("Foreground") { Source = _closeButton });
         System.Windows.Automation.AutomationProperties.SetName(_closeButton, Level == 0 ? I18n.T("panel.closeAllAccessible") : I18n.T("panel.collapseAccessible"));
         _closeButton.Click += (_, _) => _controller.CollapseFrom(this, false);
@@ -368,9 +476,26 @@ internal sealed partial class PanelWindow : Window
         actions.Children.Add(_pinButton);
         actions.Children.Add(_moreButton);
         actions.Children.Add(_closeButton);
-        Grid.SetColumn(actions, 2); headerGrid.Children.Add(actions);
 
-        header.Child = headerGrid; DockPanel.SetDock(header, Dock.Top); dock.Children.Add(header);
+        // Concentric outer pill (Height 24, Padding 2, Radius 12) framing three borderless 20x20 (Radius 10) buttons.
+        _pillHost = new Border
+        {
+            Height = 24,
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(2),
+            BorderThickness = new Thickness(1),
+            BorderBrush = Palette.Border,
+            Background = Palette.CreateFolioPillBackground(),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, 2, 4, 0),
+            Opacity = initiallyElevated ? 1.0 : 0.44,
+            Child = actions
+        };
+        header.Children.Add(_pillHost);
+
+        DockPanel.SetDock(header, Dock.Top);
+        dock.Children.Add(header);
 
         // Zero-footprint type-to-filter bar: invisible until the user types characters.
         // Uses a genuine TextBox once opened so Windows TSF IME (Space/Backspace/candidates) is strictly isolated from panel shortcuts.
@@ -442,16 +567,49 @@ internal sealed partial class PanelWindow : Window
         filterRow.Children.Add(filterInputHost);
         _filterBar = new Border
         {
-            Background = Palette.Header,
+            Background = Palette.FolioFooterBackground,
             BorderBrush = Palette.Border,
-            BorderThickness = new Thickness(0, 0, 0, 1),
-            Padding = new Thickness(11, 4, 7, 4),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(7),
+            Margin = new Thickness(8, 5, 8, 2),
+            Padding = new Thickness(9, 4, 5, 4),
             Visibility = Visibility.Collapsed,
             Child = filterRow
         };
         DockPanel.SetDock(_filterBar, Dock.Top); dock.Children.Add(_filterBar);
 
-        _list = new ListBox { BorderThickness = new Thickness(0), Background = Brushes.Transparent, Foreground = Palette.Foreground, SelectionMode = SelectionMode.Extended, Padding = new Thickness(5, 6, 5, 6), HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        // Quiet 26px bottom footer bar: parent trail name on the left, item/selection summary on the right using standard UI typography.
+        _parentBlock = new TextBlock
+        {
+            Foreground = Palette.Muted,
+            FontFamily = Typography.Ui,
+            FontSize = 10.5,
+            Opacity = 0.80,
+            VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            Margin = new Thickness(0, 0, 8, 0)
+        };
+        _count = new TextBlock
+        {
+            Foreground = Palette.Muted,
+            FontFamily = Typography.Ui,
+            FontSize = 10.5,
+            VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            Text = I18n.T("panel.loading"),
+            Visibility = Visibility.Hidden
+        };
+        var footerGrid = new Grid { Height = FooterHeight, Margin = new Thickness(12, 0, 12, 0) };
+        footerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        footerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(_parentBlock, 0);
+        Grid.SetColumn(_count, 1);
+        footerGrid.Children.Add(_parentBlock);
+        footerGrid.Children.Add(_count);
+        DockPanel.SetDock(footerGrid, Dock.Bottom);
+        dock.Children.Add(footerGrid);
+
+        _list = new ListBox { BorderThickness = new Thickness(0), Background = Brushes.Transparent, Foreground = Palette.Foreground, SelectionMode = SelectionMode.Extended, Padding = new Thickness(5, 5, 5, 5), HorizontalContentAlignment = HorizontalAlignment.Stretch };
         System.Windows.Automation.AutomationProperties.SetName(_list, I18n.F("panel.listAccessible", Paths.DisplayName(state.Path)));
         _list.Resources.Add(typeof(ScrollBar), PanelStyles.Scrollbar());
         ScrollViewer.SetHorizontalScrollBarVisibility(_list, ScrollBarVisibility.Disabled);
@@ -507,20 +665,54 @@ internal sealed partial class PanelWindow : Window
         }));
         _contentHost = new Grid { Opacity = 0, IsHitTestVisible = false, RenderTransform = _contentSlide };
         _contentHost.Children.Add(_list);
+        var emptyGlyph = new System.Windows.Shapes.Path
+        {
+            Width = 24,
+            Height = 24,
+            Stretch = Stretch.Uniform,
+            Stroke = Palette.Muted,
+            StrokeThickness = 1.25,
+            StrokeDashArray = new DoubleCollection { 2.5, 2.0 },
+            StrokeStartLineCap = PenLineCap.Round,
+            StrokeEndLineCap = PenLineCap.Round,
+            Opacity = 0.55,
+            Margin = new Thickness(0, 0, 0, 6),
+            Data = Geometry.Parse("M3,7.5 C3,6.2 4.1,5.1 5.4,5.1 L9.8,5.1 L11.7,7.3 L18.6,7.3 C19.9,7.3 21,8.4 21,9.7 L21,17.2 C21,18.5 19.9,19.6 18.6,19.6 L5.4,19.6 C4.1,19.6 3,18.5 3,17.2 Z")
+        };
         _emptyHint = new TextBlock
         {
             Text = I18n.T("panel.emptyFolder"),
             Foreground = Palette.Muted,
             FontSize = 11.5,
             HorizontalAlignment = HorizontalAlignment.Center,
+            IsHitTestVisible = false
+        };
+        _emptyState = new StackPanel
+        {
+            HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
             IsHitTestVisible = false,
             Visibility = Visibility.Collapsed
         };
-        _contentHost.Children.Add(_emptyHint);
+        _emptyState.Children.Add(emptyGlyph);
+        _emptyState.Children.Add(_emptyHint);
+        _contentHost.Children.Add(_emptyState);
         dock.Children.Add(_contentHost);
-        _card.MouseEnter += (_, _) => _controller.AutoFocusPanelOnHover(this);
+        _card.SizeChanged += (_, _) => UpdateFolioGeometry();
+        _card.MouseEnter += (_, _) =>
+        {
+            _pointerInsideCard = true;
+            UpdatePillOpacity();
+            _controller.AutoFocusPanelOnHover(this);
+        };
+        _card.MouseLeave += (_, _) =>
+        {
+            _pointerInsideCard = false;
+            UpdatePillOpacity();
+        };
+        Palette.Changed += OnPaletteChanged;
         Activated += (_, _) => _controller.OnPanelActivated(this);
+        UpdateFolioGeometry();
 
         // If background prefetch already finished before Show(), bind entries and compute exact final height
         // before the HWND is even created, avoiding a 144px -> full-height reallocation flash on the first layer.
@@ -553,7 +745,7 @@ internal sealed partial class PanelWindow : Window
             }
             finally { _ready.TrySetResult(); }
         };
-        Closed += (_, _) => { _closed = true; CancelInlineRename(); _readCancellation?.Cancel(); CancelIconLoading(); _watcher?.Dispose(); _refreshTimer.Stop(); _ready.TrySetResult(); _exactIconsFinished.TrySetResult(); _deferredExactIconsTcs?.TrySetResult(); };
+        Closed += (_, _) => { _closed = true; Palette.Changed -= OnPaletteChanged; CancelInlineRename(); _readCancellation?.Cancel(); CancelIconLoading(); _watcher?.Dispose(); _refreshTimer.Stop(); _ready.TrySetResult(); _exactIconsFinished.TrySetResult(); _deferredExactIconsTcs?.TrySetResult(); };
         _refreshTimer.Tick += async (_, _) => { _refreshTimer.Stop(); await ReloadAsync(); _controller.CheckMissingDirectories(); };
     }
 
@@ -584,7 +776,11 @@ internal sealed partial class PanelWindow : Window
     protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
     {
         base.OnDpiChanged(oldDpi, newDpi);
-        _shadowLayer.CacheMode = new BitmapCache { RenderAtScale = Math.Max(1, newDpi.DpiScaleX) };
+        double scale = Math.Max(1, newDpi.DpiScaleX);
+        _shadowLayer.CacheMode = new BitmapCache { RenderAtScale = scale };
+        _measuredTabWidth = 0;
+        _lastGeoWidth = 0;
+        UpdateFolioGeometry();
     }
 
     private static bool MatchesBranch(FileEntry entry, string? path)
@@ -656,6 +852,7 @@ internal sealed partial class PanelWindow : Window
             icon.SetValue(FrameworkElement.MarginProperty, new Thickness(0, 0, 8, 0));
             icon.SetValue(DockPanel.DockProperty, Dock.Left);
             layout.AppendChild(icon);
+
             var badge = new FrameworkElementFactory(typeof(TextBlock));
             badge.SetBinding(TextBlock.TextProperty, new Binding(nameof(FileEntry.BadgeGlyph)));
             badge.SetBinding(UIElement.VisibilityProperty, new Binding(nameof(FileEntry.BadgeVisibility)));
@@ -665,6 +862,25 @@ internal sealed partial class PanelWindow : Window
             badge.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
             badge.SetValue(DockPanel.DockProperty, Dock.Right);
             layout.AppendChild(badge);
+
+            // Subtle extension badge enabled by default for files in list view, using standard UI typography.
+            var extText = new FrameworkElementFactory(typeof(TextBlock));
+            extText.SetBinding(TextBlock.TextProperty, new Binding(nameof(FileEntry.ExtensionBadge)));
+            extText.SetValue(TextBlock.FontFamilyProperty, Typography.Ui);
+            extText.SetValue(TextBlock.FontSizeProperty, 9.5);
+            extText.SetValue(TextBlock.ForegroundProperty, Palette.ExtensionChipForeground);
+            extText.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+
+            var extChip = new FrameworkElementFactory(typeof(Border));
+            extChip.SetBinding(UIElement.VisibilityProperty, new Binding(nameof(FileEntry.ExtensionBadgeVisibility)));
+            extChip.SetValue(Border.BackgroundProperty, Palette.ExtensionChipBackground);
+            extChip.SetValue(Border.CornerRadiusProperty, new CornerRadius(4));
+            extChip.SetValue(Border.PaddingProperty, new Thickness(5, 1.5, 5, 1.5));
+            extChip.SetValue(FrameworkElement.MarginProperty, new Thickness(6, 0, 0, 0));
+            extChip.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+            extChip.SetValue(DockPanel.DockProperty, Dock.Right);
+            extChip.AppendChild(extText);
+            layout.AppendChild(extChip);
         }
         var name = new FrameworkElementFactory(typeof(TextBlock)); name.Name = "PART_EntryName";
         name.SetBinding(TextBlock.TextProperty, new Binding(nameof(FileEntry.Name)));
@@ -678,7 +894,9 @@ internal sealed partial class PanelWindow : Window
             name.SetValue(TextBlock.LineStackingStrategyProperty, LineStackingStrategy.BlockLineHeight);
             name.SetValue(FrameworkElement.MaxHeightProperty, 27d);
         }
-        layout.AppendChild(name); template.VisualTree = layout; template.Seal();
+        layout.AppendChild(name);
+        template.VisualTree = layout;
+        template.Seal();
         if (grid) _gridItemTemplate = template;
         else _listItemTemplate = template;
         return template;
@@ -691,8 +909,10 @@ internal sealed partial class PanelWindow : Window
         BranchVisual.SetIsPinned(_pinButton, pinned);
         BranchVisual.SetIsTopmostPinned(_pinButton, topmost);
         _pinGlyph.RenderTransform = pinned ? new RotateTransform(-45) : Transform.Identity;
-        _pinGlyph.Margin = topmost ? new Thickness(0, 2, 0, 0) : new Thickness(0);
+        _pinGlyph.Margin = topmost ? new Thickness(0, 1.5, 0, 0) : new Thickness(0);
         _pinTopBar.Visibility = topmost ? Visibility.Visible : Visibility.Collapsed;
+        _pinTopArc.Visibility = topmost ? Visibility.Visible : Visibility.Collapsed;
+        UpdateTabDotAndPill();
         string tip = mode switch
         {
             PinMode.Desktop => I18n.T("panel.pinTip.desktop"),
@@ -727,18 +947,84 @@ internal sealed partial class PanelWindow : Window
     internal void SetElevated(bool elevated)
     {
         _elevated = elevated;
-        var desiredBorder = elevated ? Palette.ActiveBorder : Palette.Border;
-        if (_dropTarget == null && !ReferenceEquals(_card.BorderBrush, desiredBorder))
-            _card.BorderBrush = desiredBorder;
+        UpdateFolioChrome();
+        UpdateTabDotAndPill();
+        UpdateBranchHighlight();
+    }
+
+    internal void SetDropHighlight(bool active)
+    {
+        if (_dropPanelHighlighted == active) return;
+        _dropPanelHighlighted = active;
+        _surfaceBasePath.Stroke = Palette.CreateFolioBorderBrush(_elevated, _dropPanelHighlighted);
+    }
+
+    private void OnPaletteChanged()
+    {
+        if (_closed || _retiring) return;
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(OnPaletteChanged);
+            return;
+        }
+        UpdateFolioChrome();
+    }
+
+    private void UpdateFolioChrome()
+    {
+        _surfaceBasePath.Stroke = Palette.CreateFolioBorderBrush(_elevated, _dropPanelHighlighted);
+        _rimPath.Stroke = Palette.CreateFolioRimBrush();
+        _pillHost.Background = Palette.CreateFolioPillBackground();
         if (_shadowLayer.Effect is DropShadowEffect shadow)
         {
-            double blur = elevated ? 16 : 10;
-            double depth = elevated ? 4 : 2;
-            double opacity = elevated ? (Palette.Dark ? 0.36 : 0.22) : (Palette.Dark ? 0.22 : 0.14);
+            double blur = _elevated ? 14 : 9;
+            double depth = _elevated ? 4 : 2;
+            double opacity = _elevated ? (Palette.Dark ? 0.40 : 0.22) : (Palette.Dark ? 0.24 : 0.13);
             if (Math.Abs(shadow.BlurRadius - blur) > 0.01) shadow.BlurRadius = blur;
             if (Math.Abs(shadow.ShadowDepth - depth) > 0.01) shadow.ShadowDepth = depth;
             if (Math.Abs(shadow.Opacity - opacity) > 0.001) shadow.Opacity = opacity;
         }
+    }
+
+    private void UpdateTabDotAndPill()
+    {
+        bool highlight = _elevated || _controller.PinMode != PinMode.None;
+        _tabDot.Width = _elevated ? 6.5 : 5.5;
+        _tabDot.Height = _elevated ? 6.5 : 5.5;
+        _tabDot.Background = highlight ? Palette.Accent : Palette.Muted;
+        _tabDot.Opacity = highlight ? 1.0 : 0.55;
+        _titleBlock.Opacity = _elevated ? 1.0 : 0.86;
+        UpdatePillOpacity();
+    }
+
+    private void UpdatePillOpacity()
+    {
+        bool wake = _elevated || _pointerInsideCard || _controller.PinMode != PinMode.None;
+        _pillHost.Opacity = wake ? 1.0 : 0.44;
+    }
+
+    private void UpdateFolioGeometry(double? explicitWidth = null, double? explicitHeight = null)
+    {
+        double w = explicitWidth ?? (_card.ActualWidth > 0 ? _card.ActualWidth : Math.Max(160, Width - 2 * ShadowMargin));
+        double h = explicitHeight ?? (_card.ActualHeight > 0 ? _card.ActualHeight : Math.Max(TabHeight + FooterHeight + 60, Height - 2 * ShadowMargin));
+        if (Math.Abs(w - _lastGeoWidth) < 0.25 && Math.Abs(h - _lastGeoHeight) < 0.25)
+            return;
+
+        if (_measuredTabWidth <= 0)
+        {
+            double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+            _measuredTabWidth = FolioGeometry.MeasureTabWidth(_titleBlock.Text, w, Typography.Ui, _titleBlock.FontSize, Typography.HeadingWeight, dpi);
+        }
+
+        _lastGeoWidth = w;
+        _lastGeoHeight = h;
+
+        var shapes = FolioGeometry.Build(w, h, _measuredTabWidth, TabHeight);
+        _shadowTabRect.Width = shapes.TabWidth + 8;
+        _surfaceBasePath.Data = shapes.Outer;
+        _rimPath.Data = shapes.InnerRim;
+        _pinTopArc.Data = shapes.PinArc;
+        _tabHost.Width = shapes.TabWidth + 2;
     }
 
     internal void SetTopmostMode(bool topmost)
@@ -784,6 +1070,7 @@ internal sealed partial class PanelWindow : Window
         bool active = item.DataContext is FileEntry entry && MatchesBranch(entry, _activeBranch);
         BranchVisual.SetIsActive(item, active);
         BranchVisual.SetDirectionGlyph(item, active && _activeDirection is { } dir ? BrowserController.DirectionGlyph(dir) : "");
+        BranchVisual.SetIsDimmed(item, !_elevated);
     }
 
     private void UpdateBranchHighlight()
@@ -1004,11 +1291,11 @@ internal sealed partial class PanelWindow : Window
     {
         if (visibleCount > 0)
         {
-            _emptyHint.Visibility = Visibility.Collapsed;
+            _emptyState.Visibility = Visibility.Collapsed;
             return;
         }
         _emptyHint.Text = HasFilter ? I18n.T("panel.noMatches") : I18n.T("panel.emptyFolder");
-        _emptyHint.Visibility = Visibility.Visible;
+        _emptyState.Visibility = Visibility.Visible;
     }
 
     internal FileEntry? EntryAtCursor(ScreenPoint? screenPoint = null)
@@ -1036,6 +1323,12 @@ internal sealed partial class PanelWindow : Window
     private void UpdateCount()
     {
         int selected = _list.SelectedItems.Count;
+        string? parentName = Level > 0 && Path.GetDirectoryName(State.Path) is { Length: > 0 } parent
+            ? Paths.DisplayName(parent)
+            : "";
+        _parentBlock.Text = parentName;
+        _count.Foreground = selected > 0 ? Palette.Accent : Palette.Muted;
+
         if (HasFilter)
         {
             _count.Text = _list.Items.Count == 0
@@ -1043,15 +1336,11 @@ internal sealed partial class PanelWindow : Window
                 : I18n.F("panel.summary.filter", _list.Items.Count, EntryCount) + (selected > 0 ? I18n.F("panel.summary.selectedSuffix", selected) : "");
             return;
         }
-        string summary = EntryCount == 0
+        _count.Text = EntryCount == 0
             ? I18n.T("panel.summary.empty")
             : selected == 0
                 ? I18n.F("panel.summary.items", EntryCount)
                 : I18n.F("panel.summary.itemsSelected", EntryCount, selected);
-        if (Level > 0 && selected == 0 && Path.GetDirectoryName(State.Path) is { Length: > 0 } parent)
-            _count.Text = $"{Paths.DisplayName(parent)}  {summary}";
-        else
-            _count.Text = summary;
     }
     internal void RememberKeyboardFocus() { if (IsActive && _list.IsKeyboardFocusWithin) _restoreKeyboardFocus = true; }
     internal void FocusForKeyboard() => FocusEntryForKeyboard(null);

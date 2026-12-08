@@ -30,6 +30,10 @@ public static class BranchVisual
     public static readonly DependencyProperty IsTopmostPinnedProperty = DependencyProperty.RegisterAttached("IsTopmostPinned", typeof(bool), typeof(BranchVisual), new FrameworkPropertyMetadata(false));
     public static bool GetIsTopmostPinned(DependencyObject item) => (bool)item.GetValue(IsTopmostPinnedProperty);
     public static void SetIsTopmostPinned(DependencyObject item, bool value) => item.SetValue(IsTopmostPinnedProperty, value);
+
+    public static readonly DependencyProperty IsDimmedProperty = DependencyProperty.RegisterAttached("IsDimmed", typeof(bool), typeof(BranchVisual), new FrameworkPropertyMetadata(false));
+    public static bool GetIsDimmed(DependencyObject item) => (bool)item.GetValue(IsDimmedProperty);
+    public static void SetIsDimmed(DependencyObject item, bool value) => item.SetValue(IsDimmedProperty, value);
 }
 
 internal static class PanelStyles
@@ -53,12 +57,14 @@ internal static class PanelStyles
     }
 
     private static Style? _headerButtonStyle;
+    private static Style? _pillButtonStyle;
     private static Style? _listRowStyle;
     private static Style? _gridRowStyle;
 
     internal static void WarmUp()
     {
         _ = HeaderButton();
+        _ = PillButton();
         _ = Row(false, 0, 4);
         _ = Row(true, 0, 4);
         _ = Scrollbar();
@@ -127,14 +133,75 @@ internal static class PanelStyles
         return style;
     }
 
+    internal static Style PillButton()
+    {
+        if (_pillButtonStyle != null) return _pillButtonStyle;
+        var style = new Style(typeof(Button));
+        // Concentric geometry with the outer pill (height 24, padding 2, corner radius 12 -> inner 20, radius 10).
+        // Deliberately borderless so pinned circular fill never clashes with the outer capsule border.
+        style.Setters.Add(new Setter(FrameworkElement.WidthProperty, 20d));
+        style.Setters.Add(new Setter(FrameworkElement.HeightProperty, 20d));
+        style.Setters.Add(new Setter(FrameworkElement.CursorProperty, Cursors.Hand));
+        style.Setters.Add(new Setter(Control.BackgroundProperty, Brushes.Transparent));
+        style.Setters.Add(new Setter(Control.BorderBrushProperty, Brushes.Transparent));
+        style.Setters.Add(new Setter(Control.BorderThicknessProperty, new Thickness(0)));
+        style.Setters.Add(new Setter(Control.ForegroundProperty, Palette.Muted));
+        style.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(0)));
+        style.Setters.Add(new Setter(FrameworkElement.FocusVisualStyleProperty, null));
+
+        var template = new ControlTemplate(typeof(Button));
+        var chrome = new FrameworkElementFactory(typeof(Border));
+        chrome.SetValue(Border.CornerRadiusProperty, new CornerRadius(10));
+        chrome.SetBinding(Border.BackgroundProperty, new Binding("Background") { RelativeSource = RelativeSource.TemplatedParent });
+        var presenter = new FrameworkElementFactory(typeof(ContentPresenter));
+        presenter.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Center);
+        presenter.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+        chrome.AppendChild(presenter);
+        template.VisualTree = chrome;
+        style.Setters.Add(new Setter(Control.TemplateProperty, template));
+
+        var pinned = new Trigger { Property = BranchVisual.IsPinnedProperty, Value = true };
+        pinned.Setters.Add(new Setter(Control.BackgroundProperty, Palette.BranchSubtleFill));
+        pinned.Setters.Add(new Setter(Control.ForegroundProperty, Palette.Accent));
+        style.Triggers.Add(pinned);
+
+        var topmostPinned = new Trigger { Property = BranchVisual.IsTopmostPinnedProperty, Value = true };
+        topmostPinned.Setters.Add(new Setter(Control.BackgroundProperty, Palette.Accent));
+        topmostPinned.Setters.Add(new Setter(Control.ForegroundProperty, Palette.AccentForeground));
+        style.Triggers.Add(topmostPinned);
+
+        var hover = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
+        hover.Setters.Add(new Setter(Control.BackgroundProperty, Palette.HoverFill));
+        hover.Setters.Add(new Setter(Control.ForegroundProperty, Palette.Foreground));
+        style.Triggers.Add(hover);
+
+        var pinnedHover = new MultiTrigger();
+        pinnedHover.Conditions.Add(new Condition(BranchVisual.IsPinnedProperty, true));
+        pinnedHover.Conditions.Add(new Condition(UIElement.IsMouseOverProperty, true));
+        pinnedHover.Setters.Add(new Setter(Control.BackgroundProperty, Palette.BranchFill));
+        pinnedHover.Setters.Add(new Setter(Control.ForegroundProperty, Palette.Accent));
+        style.Triggers.Add(pinnedHover);
+
+        var topmostHover = new MultiTrigger();
+        topmostHover.Conditions.Add(new Condition(BranchVisual.IsTopmostPinnedProperty, true));
+        topmostHover.Conditions.Add(new Condition(UIElement.IsMouseOverProperty, true));
+        topmostHover.Setters.Add(new Setter(Control.BackgroundProperty, Palette.Accent));
+        topmostHover.Setters.Add(new Setter(Control.ForegroundProperty, Palette.AccentForeground));
+        style.Triggers.Add(topmostHover);
+
+        style.Seal();
+        _pillButtonStyle = style;
+        return style;
+    }
+
     internal static Style Row(bool grid, double width, int columns)
     {
         if (grid && _gridRowStyle != null) return _gridRowStyle;
         if (!grid && _listRowStyle != null) return _listRowStyle;
         var style = new Style(typeof(ListBoxItem));
-        style.Setters.Add(new Setter(Control.PaddingProperty, grid ? new Thickness(4, 5, 4, 4) : new Thickness(10, 5, 18, 5)));
-        style.Setters.Add(new Setter(FrameworkElement.MarginProperty, new Thickness(3, 2, 3, 2)));
-        style.Setters.Add(new Setter(Control.MinHeightProperty, 30d));
+        style.Setters.Add(new Setter(Control.PaddingProperty, grid ? new Thickness(4, 5, 4, 4) : new Thickness(9, 5, 9, 5)));
+        style.Setters.Add(new Setter(FrameworkElement.MarginProperty, new Thickness(3, 1.5, 3, 1.5)));
+        style.Setters.Add(new Setter(Control.MinHeightProperty, 31d));
         style.Setters.Add(new Setter(Control.HorizontalContentAlignmentProperty, HorizontalAlignment.Stretch));
         style.Setters.Add(new Setter(Control.BackgroundProperty, Brushes.Transparent));
         style.Setters.Add(new Setter(Control.BorderBrushProperty, Brushes.Transparent));
@@ -146,73 +213,133 @@ internal static class PanelStyles
 
         var template = new ControlTemplate(typeof(ListBoxItem));
         var chrome = new FrameworkElementFactory(typeof(Border));
-        chrome.SetValue(Border.CornerRadiusProperty, new CornerRadius(6));
+        chrome.SetValue(Border.CornerRadiusProperty, new CornerRadius(8));
         chrome.SetBinding(Border.BackgroundProperty, new Binding("Background") { RelativeSource = RelativeSource.TemplatedParent });
         chrome.SetBinding(Border.BorderBrushProperty, new Binding("BorderBrush") { RelativeSource = RelativeSource.TemplatedParent });
         chrome.SetBinding(Border.BorderThicknessProperty, new Binding("BorderThickness") { RelativeSource = RelativeSource.TemplatedParent });
 
         var host = new FrameworkElementFactory(typeof(Grid));
 
-        var bar = new FrameworkElementFactory(typeof(Border));
-        bar.Name = "PART_BranchBar";
-        bar.SetValue(Border.BackgroundProperty, Palette.Accent);
-        bar.SetValue(Border.CornerRadiusProperty, new CornerRadius(1.5));
-        bar.SetValue(UIElement.IsHitTestVisibleProperty, false);
-        bar.SetValue(UIElement.VisibilityProperty, Visibility.Collapsed);
         if (grid)
         {
-            bar.SetValue(FrameworkElement.WidthProperty, 22d);
+            var bar = new FrameworkElementFactory(typeof(Border));
+            bar.Name = "PART_BranchBar";
+            bar.SetValue(Border.BackgroundProperty, Palette.Accent);
+            bar.SetValue(Border.CornerRadiusProperty, new CornerRadius(1.5));
+            bar.SetValue(UIElement.IsHitTestVisibleProperty, false);
+            bar.SetValue(UIElement.VisibilityProperty, Visibility.Collapsed);
+            bar.SetValue(FrameworkElement.WidthProperty, 18d);
             bar.SetValue(FrameworkElement.HeightProperty, 2.5);
             bar.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Center);
             bar.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Top);
-            bar.SetValue(FrameworkElement.MarginProperty, new Thickness(0, 1, 0, 0));
-        }
-        else
-        {
-            bar.SetValue(FrameworkElement.WidthProperty, 3d);
-            bar.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Left);
-            bar.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Stretch);
-            bar.SetValue(FrameworkElement.MarginProperty, new Thickness(2, 4, 0, 4));
-        }
-        host.AppendChild(bar);
+            bar.SetValue(FrameworkElement.MarginProperty, new Thickness(0, 1.5, 0, 0));
+            host.AppendChild(bar);
 
-        var presenter = new FrameworkElementFactory(typeof(ContentPresenter));
-        presenter.SetBinding(FrameworkElement.MarginProperty, new Binding("Padding") { RelativeSource = RelativeSource.TemplatedParent });
-        presenter.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Stretch);
-        presenter.SetValue(FrameworkElement.VerticalAlignmentProperty, grid ? VerticalAlignment.Top : VerticalAlignment.Center);
-        host.AppendChild(presenter);
+            var presenter = new FrameworkElementFactory(typeof(ContentPresenter));
+            presenter.SetBinding(FrameworkElement.MarginProperty, new Binding("Padding") { RelativeSource = RelativeSource.TemplatedParent });
+            presenter.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Stretch);
+            presenter.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Top);
+            host.AppendChild(presenter);
 
-        var arrow = new FrameworkElementFactory(typeof(TextBlock));
-        arrow.Name = "PART_BranchArrow";
-        arrow.SetBinding(TextBlock.TextProperty, new Binding { Path = new PropertyPath(BranchVisual.DirectionGlyphProperty), RelativeSource = RelativeSource.TemplatedParent });
-        arrow.SetValue(TextBlock.ForegroundProperty, Palette.Accent);
-        arrow.SetValue(UIElement.IsHitTestVisibleProperty, false);
-        arrow.SetValue(UIElement.VisibilityProperty, Visibility.Collapsed);
-        if (grid)
-        {
+            var arrow = new FrameworkElementFactory(typeof(TextBlock));
+            arrow.Name = "PART_BranchArrow";
+            arrow.SetBinding(TextBlock.TextProperty, new Binding { Path = new PropertyPath(BranchVisual.DirectionGlyphProperty), RelativeSource = RelativeSource.TemplatedParent });
+            arrow.SetValue(TextBlock.ForegroundProperty, Palette.Accent);
+            arrow.SetValue(UIElement.IsHitTestVisibleProperty, false);
+            arrow.SetValue(UIElement.VisibilityProperty, Visibility.Collapsed);
             arrow.SetValue(TextBlock.FontSizeProperty, 9.5);
             arrow.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Right);
             arrow.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Top);
             arrow.SetValue(FrameworkElement.MarginProperty, new Thickness(0, 1, 4, 0));
+            host.AppendChild(arrow);
         }
         else
         {
+            var colContent = new FrameworkElementFactory(typeof(ColumnDefinition));
+            colContent.SetValue(ColumnDefinition.WidthProperty, new GridLength(1, GridUnitType.Star));
+            var colCue = new FrameworkElementFactory(typeof(ColumnDefinition));
+            colCue.SetValue(ColumnDefinition.WidthProperty, GridLength.Auto);
+            host.AppendChild(colContent);
+            host.AppendChild(colCue);
+
+            var presenter = new FrameworkElementFactory(typeof(ContentPresenter));
+            presenter.SetValue(Grid.ColumnProperty, 0);
+            presenter.SetBinding(FrameworkElement.MarginProperty, new Binding("Padding") { RelativeSource = RelativeSource.TemplatedParent });
+            presenter.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Stretch);
+            presenter.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+            host.AppendChild(presenter);
+
+            // Quiet folder chevron in list view; directly hidden by ControlTemplate trigger when active branch expands (zero FindAncestor traversal).
+            var chevron = new FrameworkElementFactory(typeof(TextBlock));
+            chevron.Name = "PART_FolderChevron";
+            chevron.SetValue(Grid.ColumnProperty, 1);
+            chevron.SetValue(TextBlock.TextProperty, "›");
+            chevron.SetBinding(UIElement.VisibilityProperty, new Binding(nameof(FileEntry.FolderChevronVisibility)));
+            chevron.SetValue(TextBlock.FontSizeProperty, 12d);
+            chevron.SetValue(TextBlock.ForegroundProperty, Palette.Muted);
+            chevron.SetValue(UIElement.OpacityProperty, 0.55);
+            chevron.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+            chevron.SetValue(FrameworkElement.MarginProperty, new Thickness(0, 0, 10, 1));
+            chevron.SetValue(UIElement.IsHitTestVisibleProperty, false);
+            host.AppendChild(chevron);
+
+            // Halo-inspired right-edge branch trail cue: direction glyph + soft accent dot.
+            var cue = new FrameworkElementFactory(typeof(StackPanel));
+            cue.Name = "PART_BranchCue";
+            cue.SetValue(Grid.ColumnProperty, 1);
+            cue.SetValue(StackPanel.OrientationProperty, Orientation.Horizontal);
+            cue.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+            cue.SetValue(FrameworkElement.MarginProperty, new Thickness(0, 0, 9, 0));
+            cue.SetValue(UIElement.IsHitTestVisibleProperty, false);
+            cue.SetValue(UIElement.VisibilityProperty, Visibility.Collapsed);
+
+            var arrow = new FrameworkElementFactory(typeof(TextBlock));
+            arrow.Name = "PART_BranchArrow";
+            arrow.SetBinding(TextBlock.TextProperty, new Binding { Path = new PropertyPath(BranchVisual.DirectionGlyphProperty), RelativeSource = RelativeSource.TemplatedParent });
+            arrow.SetValue(TextBlock.ForegroundProperty, Palette.Accent);
             arrow.SetValue(TextBlock.FontSizeProperty, 11d);
-            arrow.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Right);
             arrow.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
-            arrow.SetValue(FrameworkElement.MarginProperty, new Thickness(0, 0, 6, 0));
+            arrow.SetValue(FrameworkElement.MarginProperty, new Thickness(0, 0, 5, 0));
+            cue.AppendChild(arrow);
+
+            var dot = new FrameworkElementFactory(typeof(Border));
+            dot.Name = "PART_BranchDot";
+            dot.SetValue(FrameworkElement.WidthProperty, 6d);
+            dot.SetValue(FrameworkElement.HeightProperty, 6d);
+            dot.SetValue(Border.CornerRadiusProperty, new CornerRadius(3));
+            dot.SetValue(Border.BackgroundProperty, Palette.Accent);
+            dot.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+            cue.AppendChild(dot);
+
+            host.AppendChild(cue);
         }
-        host.AppendChild(arrow);
 
         chrome.AppendChild(host);
         template.VisualTree = chrome;
 
         var activeVisual = new Trigger { Property = BranchVisual.IsActiveProperty, Value = true };
-        activeVisual.Setters.Add(new Setter(UIElement.VisibilityProperty, Visibility.Visible, "PART_BranchBar"));
-        activeVisual.Setters.Add(new Setter(UIElement.VisibilityProperty, Visibility.Visible, "PART_BranchArrow"));
+        if (grid)
+        {
+            activeVisual.Setters.Add(new Setter(UIElement.VisibilityProperty, Visibility.Visible, "PART_BranchBar"));
+            activeVisual.Setters.Add(new Setter(UIElement.VisibilityProperty, Visibility.Visible, "PART_BranchArrow"));
+        }
+        else
+        {
+            activeVisual.Setters.Add(new Setter(UIElement.VisibilityProperty, Visibility.Collapsed, "PART_FolderChevron"));
+            activeVisual.Setters.Add(new Setter(UIElement.VisibilityProperty, Visibility.Visible, "PART_BranchCue"));
+        }
         template.Triggers.Add(activeVisual);
 
         style.Setters.Add(new Setter(Control.TemplateProperty, template));
+
+        // Depth-of-field softening for inactive non-selected entries on parent layers.
+        var dimmed = new MultiTrigger();
+        dimmed.Conditions.Add(new Condition(BranchVisual.IsDimmedProperty, true));
+        dimmed.Conditions.Add(new Condition(BranchVisual.IsActiveProperty, false));
+        dimmed.Conditions.Add(new Condition(ListBoxItem.IsSelectedProperty, false));
+        dimmed.Conditions.Add(new Condition(UIElement.IsMouseOverProperty, false));
+        dimmed.Setters.Add(new Setter(UIElement.OpacityProperty, 0.72));
+        style.Triggers.Add(dimmed);
 
         // Visual channel priority: Hover < ActiveBranch subtle tint < Selected blue fill+border < DropTarget highlight.
         var hover = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
@@ -221,6 +348,7 @@ internal static class PanelStyles
 
         var branch = new Trigger { Property = BranchVisual.IsActiveProperty, Value = true };
         branch.Setters.Add(new Setter(Control.BackgroundProperty, Palette.BranchSubtleFill));
+        branch.Setters.Add(new Setter(Control.BorderBrushProperty, Palette.ActiveBorder));
         branch.Setters.Add(new Setter(Control.FontWeightProperty, Typography.HeadingWeight));
         style.Triggers.Add(branch);
 
@@ -248,6 +376,7 @@ internal static class PanelStyles
         if (_scrollbarStyle != null) return _scrollbarStyle;
         var style = new Style(typeof(ScrollBar));
         style.Setters.Add(new Setter(FrameworkElement.WidthProperty, 8d));
+        style.Setters.Add(new Setter(FrameworkElement.MarginProperty, new Thickness(0, 6, 2, 6)));
         style.Setters.Add(new Setter(Control.BackgroundProperty, Brushes.Transparent));
         style.Setters.Add(new Setter(Control.ForegroundProperty, Palette.ScrollThumb));
         string markup = """

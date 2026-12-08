@@ -165,7 +165,7 @@ internal sealed partial class PanelWindow
             _dropTarget = target;
             if (_dropTarget != null) BranchVisual.SetIsDropTarget(_dropTarget, true);
         }
-        _card.BorderBrush = valid && target == null ? Palette.Accent : (_elevated ? Palette.ActiveBorder : Palette.Border);
+        SetDropHighlight(valid && target == null);
     }
     private void ClearDropFeedback()
     {

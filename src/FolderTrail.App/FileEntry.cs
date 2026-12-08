@@ -63,6 +63,25 @@ internal sealed class FileEntry : INotifyPropertyChanged
     public string NavigablePath => ShortcutTarget ?? FullPath;
     public string BadgeGlyph => IsFolderShortcut ? "↗" : IsCloudPlaceholder ? "☁" : "";
     public Visibility BadgeVisibility => IsFolderShortcut || IsCloudPlaceholder ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility FolderChevronVisibility => IsNavigableDirectory && !IsFolderShortcut && !IsCloudPlaceholder ? Visibility.Visible : Visibility.Collapsed;
+    public string ExtensionBadge => ComputeExtensionBadge();
+    public Visibility ExtensionBadgeVisibility => ExtensionBadge.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+    private string ComputeExtensionBadge()
+    {
+        if (IsNavigableDirectory || ShortcutError != null || IsCloudPlaceholder) return "";
+        int dot = Name.LastIndexOf('.');
+        if (dot <= 0 || dot >= Name.Length - 1) return "";
+        int len = Name.Length - dot - 1;
+        if (len is < 1 or > 5) return "";
+        for (int i = dot + 1; i < Name.Length; i++)
+        {
+            char c = Name[i];
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')))
+                return "";
+        }
+        return Name.Substring(dot + 1).ToUpperInvariant();
+    }
     public string DisplayToolTip => ShortcutTarget != null
         ? I18n.F("panel.shortcutTooltip", Name, ShortcutTarget)
         : ShortcutError != null

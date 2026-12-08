@@ -238,6 +238,111 @@ internal static class Palette
     internal static Brush SelectionBorder => For(nameof(ThemeColors.SelectionBorder));
     internal static Brush KeyCapFill => For(nameof(ThemeColors.KeyCapFill));
     internal static Brush ScrollThumb => For(nameof(ThemeColors.ScrollThumb));
+    internal static Brush ExtensionChipBackground => For(nameof(ThemeColors.ExtensionChipBackground));
+    internal static Brush ExtensionChipForeground => For(nameof(ThemeColors.ExtensionChipForeground));
+    internal static Brush FolioFooterBackground => For(nameof(ThemeColors.FolioFooterBackground));
+
+    internal static Brush CreateFolioSurfaceOverlayBrush()
+    {
+        Color top = Dark ? Color.FromArgb(14, 255, 255, 255) : Color.FromArgb(160, 255, 255, 255);
+        Color bottom = Dark ? Color.FromArgb(24, 0, 0, 0) : Color.FromArgb(10, 15, 23, 42);
+        var brush = new LinearGradientBrush(top, bottom, new Point(0, 0), new Point(0, 1));
+        brush.Freeze();
+        return brush;
+    }
+
+    internal static Brush CreateFolioBorderBrush(bool elevated, bool dropActive)
+    {
+        var surface = Resolve(Tone, Dark);
+        if (dropActive)
+        {
+            var accent = new SolidColorBrush(surface.Accent);
+            accent.Freeze();
+            return accent;
+        }
+
+        Color top, mid, bot;
+        if (Dark)
+        {
+            top = elevated ? Blend(surface.ActiveBorder, System.Windows.Media.Colors.White, 0.24) : Blend(surface.Border, System.Windows.Media.Colors.White, 0.16);
+            mid = elevated ? surface.ActiveBorder : surface.Border;
+            bot = elevated ? Blend(surface.ActiveBorder, System.Windows.Media.Colors.Black, 0.28) : Blend(surface.Border, System.Windows.Media.Colors.Black, 0.30);
+        }
+        else
+        {
+            top = elevated ? Blend(surface.ActiveBorder, System.Windows.Media.Colors.White, 0.25) : Blend(surface.Border, System.Windows.Media.Colors.White, 0.26);
+            mid = elevated ? surface.ActiveBorder : surface.Border;
+            bot = elevated ? Blend(surface.ActiveBorder, System.Windows.Media.Colors.Black, 0.10) : Blend(surface.Border, System.Windows.Media.Colors.Black, 0.08);
+        }
+
+        var gradient = new LinearGradientBrush
+        {
+            StartPoint = new Point(0, 0),
+            EndPoint = new Point(0, 1),
+            GradientStops =
+            {
+                new GradientStop(top, 0.0),
+                new GradientStop(mid, 0.48),
+                new GradientStop(bot, 1.0)
+            }
+        };
+        gradient.Freeze();
+        return gradient;
+    }
+
+    internal static Brush CreateFolioRimBrush()
+    {
+        Color rim = Dark ? Color.FromArgb(28, 255, 255, 255) : Color.FromArgb(228, 255, 255, 255);
+        var brush = new SolidColorBrush(rim);
+        brush.Freeze();
+        return brush;
+    }
+
+    internal static Brush CreateFolioPillBackground()
+    {
+        var surface = Resolve(Tone, Dark);
+        Color baseColor = Dark ? Blend(surface.Header, surface.Background, 0.35) : Blend(surface.Background, System.Windows.Media.Colors.White, 0.5);
+        var brush = new SolidColorBrush(Color.FromArgb(Dark ? (byte)246 : (byte)248, baseColor.R, baseColor.G, baseColor.B));
+        brush.Freeze();
+        return brush;
+    }
+
+    internal static Brush CreateFolioFooterBackground()
+    {
+        var surface = Resolve(Tone, Dark);
+        Color footer = Dark ? Blend(surface.Background, surface.Canvas, 0.55) : Blend(surface.Header, surface.Background, 0.32);
+        var brush = new SolidColorBrush(footer);
+        brush.Freeze();
+        return brush;
+    }
+
+    internal static Brush CreateExtensionChipBackground()
+    {
+        var surface = Resolve(Tone, Dark);
+        Color chip = Color.FromArgb(Dark ? (byte)32 : (byte)22, surface.Accent.R, surface.Accent.G, surface.Accent.B);
+        var brush = new SolidColorBrush(chip);
+        brush.Freeze();
+        return brush;
+    }
+
+    internal static Brush CreateExtensionChipForeground()
+    {
+        var surface = Resolve(Tone, Dark);
+        Color fg = Dark ? Blend(surface.Accent, System.Windows.Media.Colors.White, 0.28) : Blend(surface.Accent, surface.Foreground, 0.30);
+        var brush = new SolidColorBrush(fg);
+        brush.Freeze();
+        return brush;
+    }
+
+    internal static Color Blend(Color first, Color second, double ratio)
+    {
+        double t = Math.Clamp(ratio, 0, 1);
+        return Color.FromArgb(
+            (byte)Math.Round(first.A + (second.A - first.A) * t),
+            (byte)Math.Round(first.R + (second.R - first.R) * t),
+            (byte)Math.Round(first.G + (second.G - first.G) * t),
+            (byte)Math.Round(first.B + (second.B - first.B) * t));
+    }
     private static Brush For(string name) => Brushes.GetOrAdd(name, property =>
     {
         var brush = new SolidColorBrush();
@@ -268,5 +373,29 @@ internal static class Palette
         public Color SelectionBorder => Current.SelectionBorder;
         public Color KeyCapFill => Current.KeyCapFill;
         public Color ScrollThumb => Current.ScrollThumb;
+        public Color ExtensionChipBackground
+        {
+            get
+            {
+                var c = Current;
+                return Color.FromArgb(Palette.Dark ? (byte)32 : (byte)22, c.Accent.R, c.Accent.G, c.Accent.B);
+            }
+        }
+        public Color ExtensionChipForeground
+        {
+            get
+            {
+                var c = Current;
+                return Palette.Dark ? Blend(c.Accent, System.Windows.Media.Colors.White, 0.28) : Blend(c.Accent, c.Foreground, 0.30);
+            }
+        }
+        public Color FolioFooterBackground
+        {
+            get
+            {
+                var c = Current;
+                return Palette.Dark ? Blend(c.Background, c.Canvas, 0.55) : Blend(c.Header, c.Background, 0.32);
+            }
+        }
     }
 }

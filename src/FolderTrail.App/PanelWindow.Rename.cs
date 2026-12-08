@@ -42,7 +42,7 @@ internal sealed partial class PanelWindow
             double width = Math.Min(Math.Max(148, itemRect.Width + 40), Math.Max(80, _card.ActualWidth - 16));
             double x = Math.Clamp(itemRect.Left + (itemRect.Width - width) / 2, 8, Math.Max(8, _card.ActualWidth - width - 8));
             double y = nameText != null ? nameText.TransformToAncestor(_card).TransformBounds(new Rect(nameText.RenderSize)).Top - 3 : itemRect.Bottom - 26;
-            boxRect = new Rect(x, Math.Clamp(y, HeaderHeight + 4, Math.Max(HeaderHeight + 4, _card.ActualHeight - 30)), width, 26);
+            boxRect = new Rect(x, Math.Clamp(y, HeaderHeight + 4, Math.Max(HeaderHeight + 4, _card.ActualHeight - FooterHeight - 30)), width, 26);
         }
         else
         {

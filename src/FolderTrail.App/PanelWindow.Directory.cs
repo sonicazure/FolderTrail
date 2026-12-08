@@ -30,11 +30,11 @@ internal sealed partial class PanelWindow
     private double CalculateNaturalHeight(int entryCount)
     {
         double body = entryCount == 0
-            ? 72
+            ? 96
             : _preferences.Grid
                 ? Math.Ceiling(entryCount / (double)_preferences.GridColumns) * 80
-                : entryCount * 36;
-        return Math.Min(_preferences.PanelMaxHeight, HeaderHeight + body + 22) + 2 * ShadowMargin;
+                : entryCount * 35;
+        return Math.Min(_preferences.PanelMaxHeight, TabHeight + FooterHeight + body + 16) + 2 * ShadowMargin;
     }
 
     private void RestoreSelection(List<FileEntry> entries, string[] paths)
