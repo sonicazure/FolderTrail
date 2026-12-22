@@ -65,6 +65,43 @@ internal static class Native
     [DllImport("imm32.dll")] private static extern bool ImmReleaseContext(nint window, nint context);
     [DllImport("imm32.dll", CharSet = CharSet.Unicode)] private static extern int ImmGetCompositionString(nint context, uint index, nint buffer, uint length);
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct DEVMODE
+    {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string DeviceName;
+        public ushort SpecVersion, DriverVersion, Size, DriverExtra;
+        public uint Fields;
+        public int PositionX, PositionY;
+        public uint DisplayOrientation, DisplayFixedOutput;
+        public short Color, Duplex, YResolution, TTOption, Collate;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string FormName;
+        public ushort LogPixels;
+        public uint BitsPerPel, PelsWidth, PelsHeight, DisplayFlags, DisplayFrequency;
+        public uint ICMMethod, ICMIntent, MediaType, DitherType, Reserved1, Reserved2, PanningWidth, PanningHeight;
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool EnumDisplaySettings(string? deviceName, int modeNum, ref DEVMODE devMode);
+
+    private static int _cachedRefreshRate;
+    internal static int DisplayRefreshRate
+    {
+        get
+        {
+            if (_cachedRefreshRate > 0) return _cachedRefreshRate;
+            try
+            {
+                var dm = new DEVMODE { Size = (ushort)Marshal.SizeOf<DEVMODE>() };
+                if (EnumDisplaySettings(null, -1, ref dm) && dm.DisplayFrequency >= 30 && dm.DisplayFrequency <= 500)
+                    return _cachedRefreshRate = (int)dm.DisplayFrequency;
+            }
+            catch { }
+            return _cachedRefreshRate = 60;
+        }
+    }
+
+    internal static void InvalidateRefreshRateCache() => _cachedRefreshRate = 0;
+
     internal static double Scale => Math.Max(1, GetDpiForSystem() / 96d);
     internal static double ScaleForMonitor(nint monitor)
     {
@@ -121,6 +158,13 @@ internal static class Native
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] private static extern nint GetWindowLongPtr(nint window, int index);
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] private static extern nint SetWindowLongPtr(nint window, int index, nint value);
     internal static void MakePassiveOverlay(nint window) => SetWindowLongPtr(window, -20, GetWindowLongPtr(window, -20) | 0x080000A0);
+    internal static nint OverlayBits(nint window) => GetWindowLongPtr(window, -20) & 0x080000A0;
+    internal static bool RestoreOverlayBits(nint window, nint previous)
+    {
+        if (window == 0) return false;
+        SetWindowLongPtr(window, -20, (GetWindowLongPtr(window, -20) & ~0x080000A0) | previous);
+        return OverlayBits(window) == previous;
+    }
     internal static void MakeNoActivate(nint window) => SetWindowLongPtr(window, -20, GetWindowLongPtr(window, -20) | 0x08000000);
     internal static void EnableClipChildren(nint window)
     {

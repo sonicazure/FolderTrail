@@ -87,9 +87,9 @@ internal static class PanelStyles
         var template = new ControlTemplate(typeof(Button));
         var chrome = new FrameworkElementFactory(typeof(Border));
         chrome.SetValue(Border.CornerRadiusProperty, new CornerRadius(5));
-        chrome.SetBinding(Border.BackgroundProperty, new Binding("Background") { RelativeSource = RelativeSource.TemplatedParent });
-        chrome.SetBinding(Border.BorderBrushProperty, new Binding("BorderBrush") { RelativeSource = RelativeSource.TemplatedParent });
-        chrome.SetBinding(Border.BorderThicknessProperty, new Binding("BorderThickness") { RelativeSource = RelativeSource.TemplatedParent });
+        chrome.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Control.BackgroundProperty));
+        chrome.SetValue(Border.BorderBrushProperty, new TemplateBindingExtension(Control.BorderBrushProperty));
+        chrome.SetValue(Border.BorderThicknessProperty, new TemplateBindingExtension(Control.BorderThicknessProperty));
         var presenter = new FrameworkElementFactory(typeof(ContentPresenter));
         presenter.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Center);
         presenter.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
@@ -214,9 +214,9 @@ internal static class PanelStyles
         var template = new ControlTemplate(typeof(ListBoxItem));
         var chrome = new FrameworkElementFactory(typeof(Border));
         chrome.SetValue(Border.CornerRadiusProperty, new CornerRadius(8));
-        chrome.SetBinding(Border.BackgroundProperty, new Binding("Background") { RelativeSource = RelativeSource.TemplatedParent });
-        chrome.SetBinding(Border.BorderBrushProperty, new Binding("BorderBrush") { RelativeSource = RelativeSource.TemplatedParent });
-        chrome.SetBinding(Border.BorderThicknessProperty, new Binding("BorderThickness") { RelativeSource = RelativeSource.TemplatedParent });
+        chrome.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Control.BackgroundProperty));
+        chrome.SetValue(Border.BorderBrushProperty, new TemplateBindingExtension(Control.BorderBrushProperty));
+        chrome.SetValue(Border.BorderThicknessProperty, new TemplateBindingExtension(Control.BorderThicknessProperty));
 
         var host = new FrameworkElementFactory(typeof(Grid));
 
@@ -236,14 +236,14 @@ internal static class PanelStyles
             host.AppendChild(bar);
 
             var presenter = new FrameworkElementFactory(typeof(ContentPresenter));
-            presenter.SetBinding(FrameworkElement.MarginProperty, new Binding("Padding") { RelativeSource = RelativeSource.TemplatedParent });
+            presenter.SetValue(FrameworkElement.MarginProperty, new TemplateBindingExtension(Control.PaddingProperty));
             presenter.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Stretch);
             presenter.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Top);
             host.AppendChild(presenter);
 
             var arrow = new FrameworkElementFactory(typeof(TextBlock));
             arrow.Name = "PART_BranchArrow";
-            arrow.SetBinding(TextBlock.TextProperty, new Binding { Path = new PropertyPath(BranchVisual.DirectionGlyphProperty), RelativeSource = RelativeSource.TemplatedParent });
+            arrow.SetValue(TextBlock.TextProperty, new TemplateBindingExtension(BranchVisual.DirectionGlyphProperty));
             arrow.SetValue(TextBlock.ForegroundProperty, Palette.Accent);
             arrow.SetValue(UIElement.IsHitTestVisibleProperty, false);
             arrow.SetValue(UIElement.VisibilityProperty, Visibility.Collapsed);
@@ -264,7 +264,7 @@ internal static class PanelStyles
 
             var presenter = new FrameworkElementFactory(typeof(ContentPresenter));
             presenter.SetValue(Grid.ColumnProperty, 0);
-            presenter.SetBinding(FrameworkElement.MarginProperty, new Binding("Padding") { RelativeSource = RelativeSource.TemplatedParent });
+            presenter.SetValue(FrameworkElement.MarginProperty, new TemplateBindingExtension(Control.PaddingProperty));
             presenter.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Stretch);
             presenter.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
             host.AppendChild(presenter);
@@ -295,7 +295,7 @@ internal static class PanelStyles
 
             var arrow = new FrameworkElementFactory(typeof(TextBlock));
             arrow.Name = "PART_BranchArrow";
-            arrow.SetBinding(TextBlock.TextProperty, new Binding { Path = new PropertyPath(BranchVisual.DirectionGlyphProperty), RelativeSource = RelativeSource.TemplatedParent });
+            arrow.SetValue(TextBlock.TextProperty, new TemplateBindingExtension(BranchVisual.DirectionGlyphProperty));
             arrow.SetValue(TextBlock.ForegroundProperty, Palette.Accent);
             arrow.SetValue(TextBlock.FontSizeProperty, 11d);
             arrow.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);

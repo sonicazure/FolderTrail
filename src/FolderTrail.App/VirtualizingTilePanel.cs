@@ -13,6 +13,7 @@ internal sealed class VirtualizingTilePanel : VirtualizingPanel, IScrollInfo
     private const double RowHeight = 80;
     private Size _extent, _viewport;
     private double _offset;
+    private int _firstRealizedIndex;
     public VirtualizingTilePanel() => ClipToBounds = true;
     protected override Size MeasureOverride(Size available)
     {
@@ -32,6 +33,7 @@ internal sealed class VirtualizingTilePanel : VirtualizingPanel, IScrollInfo
         var children = InternalChildren;
         var generator = ItemContainerGenerator;
         if (generator == null) return viewport;
+        _firstRealizedIndex = first;
         for (int child = children.Count - 1; child >= 0; child--)
         {
             var position = new GeneratorPosition(child, 0);
@@ -64,11 +66,11 @@ internal sealed class VirtualizingTilePanel : VirtualizingPanel, IScrollInfo
     }
     protected override Size ArrangeOverride(Size finalSize)
     {
-        var owner = ItemsControl.GetItemsOwner(this);
+        int index = _firstRealizedIndex;
         foreach (UIElement child in InternalChildren)
         {
-            int index = owner.ItemContainerGenerator.IndexFromContainer(child);
             child.Arrange(new Rect(index % Columns * finalSize.Width / Columns, index / Columns * RowHeight - _offset, finalSize.Width / Columns, RowHeight));
+            index++;
         }
         return finalSize;
     }

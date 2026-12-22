@@ -26,7 +26,8 @@ internal static class FolderReader
                 IgnoreInaccessible = false
             });
 
-    internal static List<FileEntry>? Read(string path, FolderSort sort, bool testOnly, CancellationToken token, int checkDelay = 0)
+    internal static List<FileEntry>? Read(string path, FolderSort sort, bool testOnly, CancellationToken token,
+        int checkDelay = 0, bool deferTypeIcons = false)
     {
         token.ThrowIfCancellationRequested();
         if (!AccessPolicy.Allows(path, testOnly) || !Directory.Exists(path)) return null;
@@ -38,7 +39,7 @@ internal static class FolderReader
             if (checkDelay > 0 && token.WaitHandle.WaitOne(checkDelay)) token.ThrowIfCancellationRequested();
             try
             {
-                entries.Add(CreateEntry(item));
+                entries.Add(CreateEntry(item, deferTypeIcons));
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
@@ -57,7 +58,7 @@ internal static class FolderReader
         return ordered;
     }
 
-    private static FileEntry CreateEntry(FolderItem item)
+    private static FileEntry CreateEntry(FolderItem item, bool deferTypeIcons)
     {
         uint attributes = (uint)item.Attributes;
         bool directory = item.IsDirectory;
@@ -82,10 +83,22 @@ internal static class FolderReader
             else shortcutError = shortcut.Error;
         }
 
-        var icon = ShellIcons.For(item.Path, directory, shortcutTarget != null);
         bool exactIcon = ShellIcons.NeedsExactIcon(item.Path, directory, attributes, cloudPlaceholder);
+        // Never wait for a cold file association on the gesture path. A normal
+        // refresh keeps its existing icons, and custom icons retain their own loader.
+        bool pending = false;
+        System.Windows.Media.ImageSource? icon;
+        if (deferTypeIcons && !directory && shortcutTarget == null && !exactIcon)
+        {
+            if (!ShellIcons.TryGetFileIcon(item.Path, out icon))
+            {
+                ShellIcons.TryGetFileIcon("", out icon);
+                pending = true;
+            }
+        }
+        else icon = ShellIcons.For(item.Path, directory, shortcutTarget != null);
         return new FileEntry(item.Path, item.Name, directory, icon, item.Modified, directory ? 0 : item.Length,
-            shortcutTarget, shortcutError, cloudPlaceholder, exactIcon);
+            shortcutTarget, shortcutError, cloudPlaceholder, exactIcon, pending);
     }
 }
 
@@ -132,7 +145,7 @@ internal sealed class FolderPrefetch
 
     private List<FileEntry>? Read()
     {
-        try { return FolderReader.Read(_path, _sort, _testOnly, _token); }
+        try { return FolderReader.Read(_path, _sort, _testOnly, _token, deferTypeIcons: true); }
         catch (Exception) when (_token.IsCancellationRequested) { return null; }
         catch (Exception error) { Paths.Log("Prefetch folder: " + error.Message); return null; }
         finally

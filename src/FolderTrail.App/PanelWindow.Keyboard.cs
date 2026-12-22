@@ -268,9 +268,19 @@ internal sealed partial class PanelWindow
             FocusWithoutChangingSelection(null, preserveScroll: true);
     }
 
+    private string _appliedFilterQuery = "";
+
     private void ApplyCurrentFilter(bool selectFirst)
     {
-        List<FileEntry> visible = FilterEntries(_allEntries);
+        // Appending ASCII letters or digits narrows both name and initials matches.
+        // Replacements, IME commits, mixed tokens and backspace need a full search.
+        var source = _allEntries;
+        if (_appliedFilterQuery.Length > 0 && _filterQuery.Length > _appliedFilterQuery.Length
+            && _filterQuery.StartsWith(_appliedFilterQuery, StringComparison.Ordinal)
+            && _filterQuery.All(char.IsAsciiLetterOrDigit) && _list.ItemsSource is List<FileEntry> previous)
+            source = previous;
+        var visible = FilterEntries(source);
+        if (visible.Count == source.Count) visible = source;
 
         _syncingFilterBox = true;
         try
@@ -291,7 +301,8 @@ internal sealed partial class PanelWindow
         _applyingEntries = true;
         try
         {
-            _list.ItemsSource = visible;
+            if (!ReferenceEquals(_list.ItemsSource, visible)) _list.ItemsSource = visible;
+            _appliedFilterQuery = _filterQuery;
             if (selectFirst && visible.Count > 0)
             {
                 _list.SelectedItems.Clear();
@@ -306,7 +317,6 @@ internal sealed partial class PanelWindow
         finally { _applyingEntries = false; }
         UpdateEmptyState(visible.Count);
         UpdateSelectionFeedback();
-        UpdateBranchHighlight();
     }
 
     private List<FileEntry> FilterEntries(List<FileEntry> entries)

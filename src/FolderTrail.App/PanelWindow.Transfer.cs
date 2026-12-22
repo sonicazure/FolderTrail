@@ -78,7 +78,7 @@ internal sealed partial class PanelWindow
         var scroll = FindScroll();
         if (scroll == null || scroll.ScrollableHeight <= 0) return;
         const double edge = 28;
-        double step = _preferences.Grid ? 28 : 1;
+        const double step = 28;
         if (listPoint.Y >= 0 && listPoint.Y < edge && scroll.VerticalOffset > 0)
         {
             scroll.ScrollToVerticalOffset(Math.Max(0, scroll.VerticalOffset - step));
@@ -209,7 +209,7 @@ internal sealed partial class PanelWindow
         catch (InvalidOperationException) { return; }
         if (pos.X < 0 || pos.Y < 0 || pos.X > _list.ActualWidth || pos.Y > _list.ActualHeight) { _controller.CancelCandidate(this); return; }
         var hit = _list.InputHitTest(pos) as DependencyObject;
-        if (hit != null && ItemsControl.ContainerFromElement(_list, hit) is ListBoxItem { DataContext: FileEntry entry } item && entry.IsNavigableDirectory && !IsFolderClickSuppressed(entry.FullPath) && AccessPolicy.Allows(entry.NavigablePath))
+        if (hit != null && ItemsControl.ContainerFromElement(_list, hit) is ListBoxItem { DataContext: FileEntry entry } item && entry.IsNavigableDirectory && !IsFolderClickSuppressed(entry.FullPath))
             _controller.Candidate(this, entry, Bounds(item));
         else _controller.CancelCandidate(this);
     }

@@ -22,7 +22,8 @@ internal sealed class FileEntry : INotifyPropertyChanged
         string? shortcutTarget = null,
         string? shortcutError = null,
         bool isCloudPlaceholder = false,
-        bool needsExactIcon = false)
+        bool needsExactIcon = false,
+        bool needsTypeIcon = false)
     {
         FullPath = fullPath;
         Name = name;
@@ -34,6 +35,7 @@ internal sealed class FileEntry : INotifyPropertyChanged
         ShortcutError = shortcutError;
         IsCloudPlaceholder = isCloudPlaceholder;
         NeedsExactIcon = needsExactIcon;
+        NeedsTypeIcon = needsTypeIcon;
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -58,13 +60,16 @@ internal sealed class FileEntry : INotifyPropertyChanged
     public string? ShortcutError { get; }
     public bool IsCloudPlaceholder { get; }
     internal bool NeedsExactIcon { get; }
+    internal bool NeedsTypeIcon { get; }
+    internal bool NeedsIconUpdate => NeedsExactIcon || NeedsTypeIcon;
     public bool IsFolderShortcut => ShortcutTarget != null;
     public bool IsNavigableDirectory => IsDirectory || ShortcutTarget != null;
     public string NavigablePath => ShortcutTarget ?? FullPath;
     public string BadgeGlyph => IsFolderShortcut ? "↗" : IsCloudPlaceholder ? "☁" : "";
     public Visibility BadgeVisibility => IsFolderShortcut || IsCloudPlaceholder ? Visibility.Visible : Visibility.Collapsed;
     public Visibility FolderChevronVisibility => IsNavigableDirectory && !IsFolderShortcut && !IsCloudPlaceholder ? Visibility.Visible : Visibility.Collapsed;
-    public string ExtensionBadge => ComputeExtensionBadge();
+    private string? _extensionBadge;
+    public string ExtensionBadge => _extensionBadge ??= ComputeExtensionBadge();
     public Visibility ExtensionBadgeVisibility => ExtensionBadge.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
 
     private string ComputeExtensionBadge()

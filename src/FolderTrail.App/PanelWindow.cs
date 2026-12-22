@@ -25,7 +25,7 @@ internal sealed partial class PanelWindow : Window
 {
     internal const double ShadowMargin = 6;
     private const double TabHeight = FolioGeometry.DefaultTabHeight;
-    private const double FooterHeight = 26;
+    private const double FooterHeight = 22;
     private const double HeaderHeight = TabHeight;
     private const int LoadingMessageDelayMilliseconds = 280;
     private const int ContentFadeMilliseconds = 110;
@@ -33,7 +33,7 @@ internal sealed partial class PanelWindow : Window
     private static DataTemplate? _gridItemTemplate;
     private readonly BrowserController _controller;
     private Preferences _preferences;
-    private readonly ListBox _list;
+    private readonly EntryList _list;
     private readonly Grid _contentHost;
     private readonly Grid _card;
     private readonly Grid _header;
@@ -75,16 +75,21 @@ internal sealed partial class PanelWindow : Window
     private int _imePendingKeys;
     private long _lastImeActivityAt;
     private readonly TranslateTransform _slide = new();
+    private readonly ScaleTransform _panelScale = new(1, 1);
+    private readonly TransformGroup _panelTransform = new();
     private readonly TranslateTransform _contentSlide = new();
+    private bool _contentSliding;
+    private double _wheelTargetOffset;
+    private bool _wheelAnimating;
     private ScrollViewer? _scroller;
     private bool _scrollFeedbackPending;
     private readonly DispatcherTimer _refreshTimer = new() { Interval = TimeSpan.FromMilliseconds(180) };
     private FileSystemWatcher? _watcher;
-    private int _refreshQueued;
+    private LevelState? _refreshQueued;
     private long _refreshSince;
     private CancellationTokenSource? _readCancellation;
     private CancellationTokenSource? _iconCancellation;
-    private readonly TaskCompletionSource _readStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private TaskCompletionSource _readStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private TaskCompletionSource _readFinished = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private TaskCompletionSource _exactIconsFinished = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private FolderPrefetch? _initialPrefetch;
@@ -145,24 +150,32 @@ internal sealed partial class PanelWindow : Window
     private FileEntry? _pendingDeselect;
     private (string Target, bool Copy)? _desktopDrop;
     private double _naturalHeight = TabHeight + FooterHeight + 80;
-    private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal Task Ready => _ready.Task;
     internal int DesktopGestureId { get; set; }
     internal bool HasPresentedContent { get; private set; }
     internal bool IsShowingLoadingMessage => _loading && _list.ItemsSource == null && _count.IsVisible;
     internal bool IsContentInteractive => _contentHost.IsHitTestVisible;
     internal bool IsOpeningSlideActive => _revealing;
-    internal bool IsContentSlideActive => _contentSlide.HasAnimatedProperties;
+    internal bool IsContentSlideActive
+    {
+        get
+        {
+            if (_contentSliding) MotionEngine.FlushExpired();
+            return _contentSliding;
+        }
+    }
 
     protected override void OnContentRendered(EventArgs e)
     {
         base.OnContentRendered(e);
+        if (_standby || _retiring || _closed || !IsVisible) return;
         HasPresentedContent = true;
         if (DesktopGestureId != 0)
             Paths.TraceInput($"Gesture {DesktopGestureId}: panel rendered, contentReady={Ready.IsCompleted}, topmost={Topmost}, centerHit={Native.DescribeWindowAt(CardBounds.Center)}.");
     }
     internal int Level { get; }
-    internal LevelState State { get; }
+    internal LevelState State { get; private set; }
     internal int EntryCount { get; private set; }
     internal Color CardColor => (_surfaceBasePath.Fill as SolidColorBrush)?.Color ?? default;
     internal Color ScrollbarColor => (VisualDescendants(_list).OfType<Thumb>().FirstOrDefault()?.Background as SolidColorBrush)?.Color ?? default;
@@ -175,83 +188,12 @@ internal sealed partial class PanelWindow : Window
     internal ExpandDirection ActualDirection { get; private set; }
     internal void UpdatePreferences(Preferences preferences) => _preferences = preferences;
 
-    private static bool _renderPipelineWarmed;
-
     internal static void WarmUpTemplates()
     {
         _ = MakeTemplate(false);
         _ = MakeTemplate(true);
         _ = ShellIcons.For("", true);
         _ = ShellIcons.For("", false, true);
-    }
-
-    internal static void WarmUpRenderPipeline()
-    {
-        if (_renderPipelineWarmed) return;
-        _renderPipelineWarmed = true;
-        try
-        {
-            // Off-screen warm-up of WPF's layered window surface, DropShadowEffect shader, ListBox/ScrollBar/TextBox
-            // templates and ClearType font atlas so the very first user right-drag opens as smoothly as subsequent ones.
-            var list = new ListBox
-            {
-                BorderThickness = new Thickness(0),
-                Background = Brushes.Transparent,
-                ItemTemplate = MakeTemplate(false),
-                ItemContainerStyle = PanelStyles.Row(false, 288, 4),
-                ItemsSource = new[]
-                {
-                    new FileEntry("C:\\WarmUp", "径览预热", true, ShellIcons.For("", true)),
-                    new FileEntry("C:\\WarmUp.txt", "径览预热.txt", false, ShellIcons.For("", false, true))
-                }
-            };
-            list.Resources.Add(typeof(ScrollBar), PanelStyles.Scrollbar());
-            var headerBtn = new Button { Style = PanelStyles.PillButton(), Content = "×" };
-            var warmGeo = FolioGeometry.Build(276, 148, 112);
-            var shadow = new System.Windows.Shapes.Path
-            {
-                Margin = new Thickness(ShadowMargin),
-                Data = warmGeo.Outer,
-                Fill = Palette.Background,
-                CacheMode = new BitmapCache { RenderAtScale = Native.Scale },
-                Effect = new DropShadowEffect { BlurRadius = 18, ShadowDepth = 5, Opacity = 0.22, Color = Colors.Black }
-            };
-            var card = new Border
-            {
-                Margin = new Thickness(ShadowMargin),
-                CornerRadius = new CornerRadius(12),
-                Background = Palette.Background,
-                BorderBrush = Palette.ActiveBorder,
-                BorderThickness = new Thickness(1),
-                Child = new DockPanel { Children = { headerBtn, list } }
-            };
-            DockPanel.SetDock(headerBtn, Dock.Top);
-            var grid = new Grid();
-            grid.Children.Add(shadow);
-            grid.Children.Add(card);
-            var probe = new Window
-            {
-                Width = 288,
-                Height = 160,
-                Left = -10000,
-                Top = -10000,
-                Opacity = 0,
-                WindowStyle = WindowStyle.None,
-                ResizeMode = ResizeMode.NoResize,
-                AllowsTransparency = true,
-                ShowActivated = false,
-                ShowInTaskbar = false,
-                Background = Brushes.Transparent,
-                FontFamily = Typography.Ui,
-                FontSize = 12,
-                Content = grid
-            };
-            Typography.Apply(probe);
-            probe.Show();
-            probe.UpdateLayout();
-            probe.Close();
-        }
-        catch { }
     }
 
     internal PanelWindow(BrowserController controller, Preferences preferences, int level, LevelState state, FolderPrefetch? initialPrefetch = null, bool initiallyElevated = false)
@@ -269,7 +211,10 @@ internal sealed partial class PanelWindow : Window
         Typography.Apply(this);
         UseLayoutRounding = true; SnapsToDevicePixels = true;
 
-        // Fast native rounded-rectangle Folio shadow silhouette (matches tab + recessed body under Gaussian blur without Bezier shader overhead).
+        _panelTransform.Children.Add(_panelScale);
+        _panelTransform.Children.Add(_slide);
+
+        // Fast native rounded-rectangle Folio shadow silhouette (strictly tucked inside S-curve shoulder so zero corner pokes out).
         _shadowTabRect = new Border
         {
             HorizontalAlignment = HorizontalAlignment.Left,
@@ -286,17 +231,21 @@ internal sealed partial class PanelWindow : Window
             Background = Palette.Background,
             IsHitTestVisible = false
         };
+        // Keep DropShadowEffect parameters immutable for the window lifetime so BitmapCache is never re-rasterized on hover/focus;
+        // elevation depth is animated smoothly via cheap GPU alpha on _shadowLayer.Opacity.
         _shadowLayer = new Grid
         {
             Margin = new Thickness(ShadowMargin),
             IsHitTestVisible = false,
-            RenderTransform = _slide,
-            CacheMode = new BitmapCache { RenderAtScale = Native.Scale },
+            RenderTransformOrigin = new Point(0.5, 0.5),
+            RenderTransform = _panelTransform,
+            Opacity = initiallyElevated ? 1.0 : 0.58,
+            CacheMode = new BitmapCache { RenderAtScale = Native.Scale, SnapsToDevicePixels = false },
             Effect = new DropShadowEffect
             {
-                BlurRadius = initiallyElevated ? 14 : 9,
-                ShadowDepth = initiallyElevated ? 4 : 2,
-                Opacity = initiallyElevated ? (Palette.Dark ? 0.40 : 0.22) : (Palette.Dark ? 0.24 : 0.13),
+                BlurRadius = 14,
+                ShadowDepth = 4,
+                Opacity = Palette.Dark ? 0.40 : 0.22,
                 Color = Colors.Black
             }
         };
@@ -309,7 +258,8 @@ internal sealed partial class PanelWindow : Window
         {
             Margin = new Thickness(ShadowMargin),
             Background = Brushes.Transparent,
-            RenderTransform = _slide
+            RenderTransformOrigin = new Point(0.5, 0.5),
+            RenderTransform = _panelTransform
         };
         _surfaceBasePath = new System.Windows.Shapes.Path
         {
@@ -372,7 +322,7 @@ internal sealed partial class PanelWindow : Window
 
         var dock = new DockPanel();
         _card.Children.Add(dock);
-        Content = new AdornerDecorator { Child = layers };
+        Content = _visualRoot = new AdornerDecorator { Child = layers };
 
         // Top Folio zone: left adaptive folder tab + right floating concentric action pill.
         var header = _header = new Grid
@@ -382,12 +332,14 @@ internal sealed partial class PanelWindow : Window
         };
         header.MouseLeftButtonDown += OnHeaderMouseDown;
 
+        // Fixed 6x6 slot so dimming/brightening never shifts the folder title horizontally.
         _tabDot = new Border
         {
-            Width = initiallyElevated ? 6.5 : 5.5,
-            Height = initiallyElevated ? 6.5 : 5.5,
-            CornerRadius = new CornerRadius(4),
+            Width = 6,
+            Height = 6,
+            CornerRadius = new CornerRadius(3),
             Background = initiallyElevated ? Palette.Accent : Palette.Muted,
+            Opacity = initiallyElevated ? 1.0 : 0.52,
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(0, 0, 7, 0)
         };
@@ -609,20 +561,24 @@ internal sealed partial class PanelWindow : Window
         DockPanel.SetDock(footerGrid, Dock.Bottom);
         dock.Children.Add(footerGrid);
 
-        _list = new ListBox { BorderThickness = new Thickness(0), Background = Brushes.Transparent, Foreground = Palette.Foreground, SelectionMode = SelectionMode.Extended, Padding = new Thickness(5, 5, 5, 5), HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        _list = new EntryList(this) { BorderThickness = new Thickness(0), Background = Brushes.Transparent, Foreground = Palette.Foreground, SelectionMode = SelectionMode.Extended, Padding = new Thickness(5, 8, 5, 8), HorizontalContentAlignment = HorizontalAlignment.Stretch };
         System.Windows.Automation.AutomationProperties.SetName(_list, I18n.F("panel.listAccessible", Paths.DisplayName(state.Path)));
         _list.Resources.Add(typeof(ScrollBar), PanelStyles.Scrollbar());
         ScrollViewer.SetHorizontalScrollBarVisibility(_list, ScrollBarVisibility.Disabled);
         ScrollViewer.SetVerticalScrollBarVisibility(_list, ScrollBarVisibility.Auto);
         ScrollViewer.SetCanContentScroll(_list, true);
-        VirtualizingPanel.SetIsVirtualizing(_list, true); VirtualizingPanel.SetVirtualizationMode(_list, VirtualizationMode.Recycling);
+        VirtualizingPanel.SetIsVirtualizing(_list, true);
+        VirtualizingPanel.SetVirtualizationMode(_list, VirtualizationMode.Recycling);
+        VirtualizingPanel.SetCacheLengthUnit(_list, VirtualizationCacheLengthUnit.Item);
+        VirtualizingPanel.SetCacheLength(_list, new VirtualizationCacheLength(3));
+        VirtualizingPanel.SetScrollUnit(_list, ScrollUnit.Pixel);
+        _list.PreviewMouseWheel += OnListPreviewMouseWheel;
         _list.ItemTemplate = MakeTemplate(preferences.Grid); _list.ItemContainerStyle = MakeContainerStyle();
         if (preferences.Grid)
         {
             var tiles = new FrameworkElementFactory(typeof(VirtualizingTilePanel));
             _list.ItemsPanel = new ItemsPanelTemplate(tiles);
         }
-        _list.ItemContainerGenerator.StatusChanged += (_, _) => UpdateBranchHighlight();
         _list.SelectionChanged += (_, _) =>
         {
             if (_applyingEntries) return;
@@ -649,17 +605,19 @@ internal sealed partial class PanelWindow : Window
         header.ContextMenuOpening += OnContextMenuOpening;
         _list.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, _) =>
         {
+            if (_standby || _retiring || _closed) return;
             if (IsInlineRenaming) CancelInlineRename();
             if (_applyingEntries) return;
             State.ScrollOffset = FindScroll()?.VerticalOffset ?? 0;
             _controller.CancelCandidate(this);
             if (_scrollFeedbackPending) return;
             _scrollFeedbackPending = true;
+            var owner = State;
             Dispatcher.BeginInvoke(() =>
             {
+                if (!ReferenceEquals(owner, State)) return;
                 _scrollFeedbackPending = false;
                 if (_closed || _retiring) return;
-                UpdateBranchHighlight();
                 RefreshHoverAtCursor();
             }, DispatcherPriority.Background);
         }));
@@ -714,18 +672,16 @@ internal sealed partial class PanelWindow : Window
         Activated += (_, _) => _controller.OnPanelActivated(this);
         UpdateFolioGeometry();
 
-        // If background prefetch already finished before Show(), bind entries and compute exact final height
-        // before the HWND is even created, avoiding a 144px -> full-height reallocation flash on the first layer.
-        if (_initialPrefetch is { } readyPrefetch && readyPrefetch.IsFreshFor(State.Path, _preferences) && readyPrefetch.Task.IsCompletedSuccessfully && readyPrefetch.Task.Result is { } readyEntries)
+        if (level == 0)
         {
-            _initialPrefetch = null;
-            ApplyEntriesSnapshot(readyEntries, deferBackgroundWork: !controller.Checking && _preferences.Animations && SystemParameters.ClientAreaAnimation);
-            ShowDirectoryContent(animate: false);
-            _prefetchedApplied = true;
+            PreviewMouseDown += (_, _) => _complexInteraction = true;
+            PreviewKeyDown += (_, _) => _complexInteraction = true;
+            PreviewDragEnter += (_, _) => _complexInteraction = true;
         }
-
-        Loaded += async (_, _) =>
+        ApplyInitialPrefetch();
+        _visualRoot.Loaded += async (_, _) =>
         {
+            if (_standby || _retiring || _closed || _ready.Task.IsCompleted || _loading) return;
             try
             {
                 if (_prefetchedApplied)
@@ -733,7 +689,6 @@ internal sealed partial class PanelWindow : Window
                     _readStarted.TrySetResult();
                     _readFinished.TrySetResult();
                     if (State.ScrollOffset > 0) FindScroll()?.ScrollToVerticalOffset(State.ScrollOffset);
-                    UpdateBranchHighlight();
                     if (_controller.Checking || !_preferences.Animations || !SystemParameters.ClientAreaAnimation)
                         EnsureWatcherStarted();
                 }
@@ -745,8 +700,19 @@ internal sealed partial class PanelWindow : Window
             }
             finally { _ready.TrySetResult(); }
         };
-        Closed += (_, _) => { _closed = true; Palette.Changed -= OnPaletteChanged; CancelInlineRename(); _readCancellation?.Cancel(); CancelIconLoading(); _watcher?.Dispose(); _refreshTimer.Stop(); _ready.TrySetResult(); _exactIconsFinished.TrySetResult(); _deferredExactIconsTcs?.TrySetResult(); };
+        Closed += (_, _) => { _closed = true; MotionEngine.CancelAll(this); Palette.Changed -= OnPaletteChanged; CancelInlineRename(); _readCancellation?.Cancel(); CancelIconLoading(); _watcher?.Dispose(); _refreshTimer.Stop(); _ready.TrySetResult(); _exactIconsFinished.TrySetResult(); _deferredExactIconsTcs?.TrySetResult(); };
         _refreshTimer.Tick += async (_, _) => { _refreshTimer.Stop(); await ReloadAsync(); _controller.CheckMissingDirectories(); };
+    }
+
+    private void ApplyInitialPrefetch()
+    {
+        // Compute the final bounds before Show(), including when a hidden HWND is available.
+        if (_initialPrefetch is not { } prefetch || !prefetch.IsFreshFor(State.Path, _preferences)
+            || !prefetch.Task.IsCompletedSuccessfully || prefetch.Task.Result is not { } entries) return;
+        _initialPrefetch = null;
+        ApplyEntriesSnapshot(entries, deferBackgroundWork: (!_controller.Checking || FromStandby) && AnimationsEnabled);
+        ShowDirectoryContent(animate: false);
+        _prefetchedApplied = true;
     }
 
     private void OnHeaderMouseDown(object sender, MouseButtonEventArgs args)
@@ -798,10 +764,6 @@ internal sealed partial class PanelWindow : Window
         style.Setters.Add(new EventSetter(PreviewMouseRightButtonDownEvent, new MouseButtonEventHandler(OnItemRightDown)));
         style.Setters.Add(new EventSetter(PreviewMouseRightButtonUpEvent, new MouseButtonEventHandler(OnItemRightUp)));
         style.Setters.Add(new EventSetter(Control.MouseDoubleClickEvent, new MouseButtonEventHandler(OnItemDoubleClick)));
-        style.Setters.Add(new EventSetter(FrameworkElement.LoadedEvent, new RoutedEventHandler((sender, _) =>
-        {
-            if (sender is ListBoxItem item) ApplyBranchVisual(item);
-        })));
         return style;
     }
 
@@ -946,8 +908,10 @@ internal sealed partial class PanelWindow : Window
 
     internal void SetElevated(bool elevated)
     {
+        if (_elevated == elevated) return;
         _elevated = elevated;
-        UpdateFolioChrome();
+        _surfaceBasePath.Stroke = Palette.CreateFolioBorderBrush(_elevated, _dropPanelHighlighted);
+        AnimateShadowDepth();
         UpdateTabDotAndPill();
         UpdateBranchHighlight();
     }
@@ -977,30 +941,89 @@ internal sealed partial class PanelWindow : Window
         _pillHost.Background = Palette.CreateFolioPillBackground();
         if (_shadowLayer.Effect is DropShadowEffect shadow)
         {
-            double blur = _elevated ? 14 : 9;
-            double depth = _elevated ? 4 : 2;
-            double opacity = _elevated ? (Palette.Dark ? 0.40 : 0.22) : (Palette.Dark ? 0.24 : 0.13);
-            if (Math.Abs(shadow.BlurRadius - blur) > 0.01) shadow.BlurRadius = blur;
-            if (Math.Abs(shadow.ShadowDepth - depth) > 0.01) shadow.ShadowDepth = depth;
-            if (Math.Abs(shadow.Opacity - opacity) > 0.001) shadow.Opacity = opacity;
+            double baseOpacity = Palette.Dark ? 0.40 : 0.22;
+            if (Math.Abs(shadow.Opacity - baseOpacity) > 0.001) shadow.Opacity = baseOpacity;
         }
+        AnimateShadowDepth();
+    }
+
+    private void AnimateShadowDepth()
+    {
+        if (_retiring || _closed) return;
+        double target = _elevated ? 1.0 : 0.56;
+        if (!AnimationsEnabled || _controller.Checking)
+        {
+            MotionEngine.Cancel(this, "shadowDepth");
+            _shadowLayer.Opacity = target;
+            return;
+        }
+        double start = _shadowLayer.Opacity;
+        if (Math.Abs(start - target) < 0.01) { _shadowLayer.Opacity = target; return; }
+        MotionEngine.RunTimed(this, "shadowDepth", 130, t =>
+        {
+            _shadowLayer.Opacity = start + (target - start) * MotionEngine.EaseOutCubic(t);
+        });
     }
 
     private void UpdateTabDotAndPill()
     {
         bool highlight = _elevated || _controller.PinMode != PinMode.None;
-        _tabDot.Width = _elevated ? 6.5 : 5.5;
-        _tabDot.Height = _elevated ? 6.5 : 5.5;
         _tabDot.Background = highlight ? Palette.Accent : Palette.Muted;
-        _tabDot.Opacity = highlight ? 1.0 : 0.55;
+        _tabDot.Opacity = highlight ? 1.0 : 0.52;
         _titleBlock.Opacity = _elevated ? 1.0 : 0.86;
         UpdatePillOpacity();
     }
 
     private void UpdatePillOpacity()
     {
-        bool wake = _elevated || _pointerInsideCard || _controller.PinMode != PinMode.None;
-        _pillHost.Opacity = wake ? 1.0 : 0.44;
+        double target = (_elevated || _pointerInsideCard || _controller.PinMode != PinMode.None) ? 1.0 : 0.44;
+        if (!AnimationsEnabled || _controller.Checking || _retiring || _closed)
+        {
+            MotionEngine.Cancel(this, "pillOpacity");
+            _pillHost.Opacity = target;
+            return;
+        }
+        double start = _pillHost.Opacity;
+        if (Math.Abs(start - target) < 0.01) { _pillHost.Opacity = target; return; }
+        MotionEngine.RunTimed(this, "pillOpacity", 120, t =>
+        {
+            _pillHost.Opacity = start + (target - start) * MotionEngine.EaseOutCubic(t);
+        });
+    }
+
+    private void OnListPreviewMouseWheel(object sender, MouseWheelEventArgs args)
+    {
+        if (!AnimationsEnabled || _controller.Checking || _closed || _retiring) return;
+        var scroll = FindScroll();
+        if (scroll == null || scroll.ScrollableHeight <= 0) return;
+
+        args.Handled = true;
+        // Smooth inertial scroll step (64 DIP per standard notch), exponentially damped at native monitor refresh rate.
+        double delta = -(args.Delta / 120.0) * 68.0;
+        double baseOffset = _wheelAnimating ? _wheelTargetOffset : scroll.VerticalOffset;
+        _wheelTargetOffset = Math.Clamp(baseOffset + delta, 0, scroll.ScrollableHeight);
+        if (_wheelAnimating) return;
+
+        _wheelAnimating = true;
+        MotionEngine.RunContinuous(this, "wheel", dt =>
+        {
+            if (_closed || _retiring || FindScroll() is not { } sv)
+            {
+                _wheelAnimating = false;
+                return false;
+            }
+            double target = Math.Clamp(_wheelTargetOffset, 0, sv.ScrollableHeight);
+            double current = sv.VerticalOffset;
+            double next = MotionEngine.Damp(current, target, 18.0, dt);
+            if (Math.Abs(next - target) < 0.35)
+            {
+                sv.ScrollToVerticalOffset(target);
+                _wheelAnimating = false;
+                return false;
+            }
+            sv.ScrollToVerticalOffset(next);
+            return true;
+        });
     }
 
     private void UpdateFolioGeometry(double? explicitWidth = null, double? explicitHeight = null)
@@ -1020,7 +1043,8 @@ internal sealed partial class PanelWindow : Window
         _lastGeoHeight = h;
 
         var shapes = FolioGeometry.Build(w, h, _measuredTabWidth, TabHeight);
-        _shadowTabRect.Width = shapes.TabWidth + 8;
+        // Keep the rectangular shadow strictly inside the S-curve shoulder so no dark corner ever peeks behind the tab curve.
+        _shadowTabRect.Width = Math.Max(60, shapes.TabWidth - 6);
         _surfaceBasePath.Data = shapes.Outer;
         _rimPath.Data = shapes.InnerRim;
         _pinTopArc.Data = shapes.PinArc;
@@ -1060,22 +1084,45 @@ internal sealed partial class PanelWindow : Window
 
     internal void SetActiveBranch(string? path, ExpandDirection? direction = null)
     {
+        if (direction == _activeDirection && string.Equals(path, _activeBranch, StringComparison.Ordinal)) return;
         _activeBranch = path;
         _activeDirection = direction;
         UpdateBranchHighlight();
     }
 
-    private void ApplyBranchVisual(ListBoxItem item)
+    // WPF can reuse a row without loading it again. Set the branch state on each
+    // association and keep only the containers that are currently realized.
+    private sealed class EntryList(PanelWindow owner) : ListBox
     {
-        bool active = item.DataContext is FileEntry entry && MatchesBranch(entry, _activeBranch);
-        BranchVisual.SetIsActive(item, active);
-        BranchVisual.SetDirectionGlyph(item, active && _activeDirection is { } dir ? BrowserController.DirectionGlyph(dir) : "");
-        BranchVisual.SetIsDimmed(item, !_elevated);
+        internal readonly Dictionary<ListBoxItem, FileEntry> Rows = new();
+
+        protected override void PrepareContainerForItemOverride(DependencyObject element, object item)
+        {
+            base.PrepareContainerForItemOverride(element, item);
+            if (element is not ListBoxItem row || item is not FileEntry entry) return;
+            Rows[row] = entry;
+            owner.ApplyBranchVisual(row, entry);
+        }
+
+        protected override void ClearContainerForItemOverride(DependencyObject element, object item)
+        {
+            if (element is ListBoxItem row) Rows.Remove(row);
+            base.ClearContainerForItemOverride(element, item);
+        }
+    }
+
+    private void ApplyBranchVisual(ListBoxItem item, FileEntry entry)
+    {
+        bool active = MatchesBranch(entry, _activeBranch);
+        string glyph = active && _activeDirection is { } dir ? BrowserController.DirectionGlyph(dir) : "";
+        if (BranchVisual.GetIsActive(item) != active) BranchVisual.SetIsActive(item, active);
+        if (BranchVisual.GetDirectionGlyph(item) != glyph) BranchVisual.SetDirectionGlyph(item, glyph);
+        if (BranchVisual.GetIsDimmed(item) == _elevated) BranchVisual.SetIsDimmed(item, !_elevated);
     }
 
     private void UpdateBranchHighlight()
     {
-        foreach (var item in VisualDescendants(_list).OfType<ListBoxItem>()) ApplyBranchVisual(item);
+        foreach (var pair in _list.Rows) ApplyBranchVisual(pair.Key, pair.Value);
     }
 
     private void OnItemEnter(object sender, MouseEventArgs args)
@@ -1083,7 +1130,7 @@ internal sealed partial class PanelWindow : Window
         if (_retiring || IsInlineRenaming || sender is not ListBoxItem { DataContext: FileEntry entry } item) return;
         if (_clickedSuppressFolder != null && !FileOperations.Same(_clickedSuppressFolder, entry.FullPath))
             _clickedSuppressFolder = null;
-        if (entry.IsNavigableDirectory && !IsFolderClickSuppressed(entry.FullPath) && _list.SelectedItems.Count < 2 && !Native.ControlDown && !Native.ShiftDown && AccessPolicy.Allows(entry.NavigablePath))
+        if (entry.IsNavigableDirectory && !IsFolderClickSuppressed(entry.FullPath) && _list.SelectedItems.Count < 2 && !Native.ControlDown && !Native.ShiftDown)
             _controller.Candidate(this, entry, Bounds(item));
     }
     private void OnItemLeave(object sender, MouseEventArgs args)
@@ -1444,7 +1491,10 @@ internal sealed partial class PanelWindow : Window
     }
     internal ScreenRect? ItemBounds(string path)
     {
-        var entry = _list.Items.OfType<FileEntry>().FirstOrDefault(entry => MatchesBranch(entry, path)); return entry != null && _list.ItemContainerGenerator.ContainerFromItem(entry) is ListBoxItem item && PresentationSource.FromVisual(item) != null ? Bounds(item) : null;
+        foreach (var pair in _list.Rows)
+            if (MatchesBranch(pair.Value, path) && PresentationSource.FromVisual(pair.Key) != null)
+                return Bounds(pair.Key);
+        return null;
     }
     internal bool BranchHighlighted(string path) => _list.ItemContainerGenerator.ContainerFromItem(_list.Items.OfType<FileEntry>().FirstOrDefault(entry => MatchesBranch(entry, path))!) is ListBoxItem item && BranchVisual.GetIsActive(item);
     internal string BranchDirectionGlyph(string path) => _list.ItemContainerGenerator.ContainerFromItem(_list.Items.OfType<FileEntry>().FirstOrDefault(entry => MatchesBranch(entry, path))!) is ListBoxItem item ? BranchVisual.GetDirectionGlyph(item) : "";

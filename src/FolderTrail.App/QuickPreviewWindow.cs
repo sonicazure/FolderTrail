@@ -133,7 +133,8 @@ internal sealed class QuickPreviewWindow : Window
         {
             BorderThickness = new Thickness(1),
             BorderBrush = Palette.ActiveBorder,
-            Background = Palette.Background
+            Background = Palette.Background,
+            RenderTransformOrigin = new Point(0.5, 0.5)
         };
         var dock = new DockPanel();
         _card.Child = dock;
@@ -265,6 +266,7 @@ internal sealed class QuickPreviewWindow : Window
         Closed += (_, _) =>
         {
             _closed = true;
+            MotionEngine.CancelAll(this);
             _hwndSource?.RemoveHook(WndProc);
             _hwndSource = null;
             CancelPendingLoad();
@@ -403,6 +405,23 @@ internal sealed class QuickPreviewWindow : Window
         {
             Show();
             if (!_allowNativeHost) Native.SendToBack(new WindowInteropHelper(this).Handle);
+            if (!_checkMode && SystemParameters.ClientAreaAnimation)
+            {
+                var scale = new ScaleTransform(0.972, 0.972);
+                _card.RenderTransform = scale;
+                MotionEngine.RunTimed(this, "previewOpen", 135, raw =>
+                {
+                    double eased = MotionEngine.EaseOutQuint(raw);
+                    double s = 0.972 + 0.028 * eased;
+                    scale.ScaleX = s;
+                    scale.ScaleY = s;
+                    _card.Opacity = 0.15 + 0.85 * MotionEngine.EaseOutCubic(Math.Min(1.0, raw * 1.6));
+                }, () =>
+                {
+                    _card.RenderTransform = Transform.Identity;
+                    _card.Opacity = 1;
+                });
+            }
         }
 
         if (FileOperations.Same(CurrentPath, entry.FullPath) && _loadFinished.Task.IsCompleted) return;

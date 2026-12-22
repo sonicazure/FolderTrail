@@ -27,6 +27,12 @@ internal sealed partial class BrowserController
         void Check(string name, bool condition) { checks.Add(new { name, passed = condition }); if (!condition) throw new InvalidOperationException(name); }
         try
         {
+            if (reportName == "speed-checks.json")
+            {
+                await RunSpeedChecksAsync(Check, performance.Add);
+                return true;
+            }
+            await RunStandbyChecksAsync(Check, performance.Add);
             await RunDesktopGestureChecksAsync(Check);
             await RunBrowsingPipelineChecksAsync(Check);
             if (browsingOnly) return true;
@@ -151,9 +157,13 @@ internal sealed partial class BrowserController
                 RedirectPanel(redirectTarget, originalDir);
                 string undoFixtureName = "99 手势撤销记录 " + Guid.NewGuid().ToString("N");
                 string undoFixture = Path.Combine(Paths.DemoRoot, undoFixtureName);
+                // Exercise the native undo stack without coupling gesture checks to the
+                // system recycle bin. ShellChecks covers NewFolder undo and restoration.
+                string undoOriginal = undoFixture + "-original";
+                Directory.CreateDirectory(undoOriginal);
                 try
                 {
-                    await _files.ExecuteAsync([new(FileAction.NewFolder, Paths.DemoRoot, Name: undoFixtureName)], 0);
+                    await _files.ExecuteAsync([new(FileAction.Rename, undoOriginal, Name: undoFixtureName)], 0);
                     Check($"{grid}: gesture fixture has an undo record", _files.UndoCount == 1 && Directory.Exists(undoFixture));
                     // Collapsing only the deepest level keeps ancestors and undo history intact
                     CollapseFrom(_windows[3], true);
@@ -187,8 +197,9 @@ internal sealed partial class BrowserController
                     Check($"{grid}: Option A desktop drag previews direction without disturbing live chain or old undo", GestureArmed && _hold?.Direction == ExpandDirection.Right && FileOperations.Same(_session.Root, rootPath) && _files.UndoCount == 1);
                     Check($"{grid}: desktop gesture escape is consumed", Escape());
                     Check($"{grid}: canceled desktop gesture preserves root anchor and chain immediately", FileOperations.Same(_session.Root, rootPath) && _rootAnchor == oldAnchor && _windows.Count == 4 && _hoverSuppression == nextAnchor);
-                    Check($"{grid}: canceled desktop gesture preserves undo", await _files.UndoAsync(0, _ => false) && !Directory.Exists(undoFixture));
-                    await _files.ExecuteAsync([new(FileAction.NewFolder, Paths.DemoRoot, Name: undoFixtureName)], 0);
+                    Check($"{grid}: canceled desktop gesture preserves rename undo", await _files.UndoAsync(0, _ => false)
+                        && !Directory.Exists(undoFixture) && Directory.Exists(undoOriginal));
+                    await _files.ExecuteAsync([new(FileAction.Rename, undoOriginal, Name: undoFixtureName)], 0);
                     TemporarilyHide();
                     _hold = new() { Path = nextRoot, Anchor = nextAnchor, Down = nextAnchor.Center, Last = nextAnchor.Center, Since = Environment.TickCount64 };
                     ArmHold(_hold); UpdateHold(new(nextAnchor.Center.X + 22 * Native.Scale, nextAnchor.Center.Y));
@@ -209,7 +220,11 @@ internal sealed partial class BrowserController
                     foreach (var window in _windows.ToArray()) await window.Ready;
                     RefreshBranchHighlights();
                 }
-                finally { if (Directory.Exists(undoFixture) && FileOperations.IsInside(undoFixture, Paths.DemoRoot)) Directory.Delete(undoFixture); }
+                finally
+                {
+                    foreach (string own in new[] { undoFixture, undoOriginal })
+                        if (Directory.Exists(own) && FileOperations.IsInside(own, Paths.DemoRoot)) Directory.Delete(own);
+                }
                 // Inline F2 rename checks (invalid name keeps editor open, Escape does not dismiss group, valid rename commits & undoes)
                 var renamePanel = _windows[^1];
                 string renameFixture = Path.Combine(renamePanel.State.Path, "99 行内改名自检-" + Guid.NewGuid().ToString("N")[..6] + ".txt");

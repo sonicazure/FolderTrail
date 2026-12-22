@@ -48,7 +48,17 @@ internal sealed partial class BrowserController : IDisposable
     private long _leaveSince;
     private ScreenRect _rootAnchor;
     private ScreenRect _rootHitBounds;
-    private PanelCandidate? _candidate;
+    private PanelCandidate? _hoverCandidate;
+    private PanelCandidate? _candidate
+    {
+        get => _hoverCandidate;
+        set
+        {
+            if (ReferenceEquals(value, _hoverCandidate)) return;
+            _hoverCandidate?.CancelRead();
+            _hoverCandidate = value;
+        }
+    }
     private DesktopTip? _desktopTip;
     private QuickPreviewWindow? _preview;
     private PanelWindow? _previewOwner;
@@ -82,6 +92,8 @@ internal sealed partial class BrowserController : IDisposable
     {
         _desktopHoverPaused = paused;
         if (paused) _pendingDesktopPress = null;
+        if (paused) DiscardStandby();
+        else QueueRootWarmup();
         Report(paused ? I18n.T("status.desktopPaused") : I18n.T("status.desktopResumed"));
     }
     internal bool IsPreviewOpen => _preview is { IsVisible: true };
@@ -150,6 +162,12 @@ internal sealed partial class BrowserController : IDisposable
         string previousEffectiveLanguage = I18n.EffectiveLanguage;
         I18n.SetLanguage(preferences.Language);
         bool languageChanged = !string.Equals(previousEffectiveLanguage, I18n.EffectiveLanguage, StringComparison.OrdinalIgnoreCase);
+        if (layoutChanged || languageChanged)
+        {
+            DiscardStandby();
+            QueueRootWarmup();
+        }
+        else _standbyRoot?.UpdatePreferences(preferences);
         foreach (var window in _windows)
         {
             window.UpdatePreferences(preferences);
@@ -173,8 +191,36 @@ internal sealed partial class BrowserController : IDisposable
     {
         internal PanelWindow Parent { get; } = parent;
         internal FileEntry Entry { get; } = entry;
-        internal ScreenRect Anchor { get; } = anchor;
+        internal ScreenRect Anchor { get; set; } = anchor;
         internal long Since { get; set; } = since;
+        private FolderPrefetch? _read;
+        internal Task? Preparation { get; private set; }
+        internal PanelWindow? Prepared { get; set; }
+        internal bool Owns(FolderPrefetch read) => ReferenceEquals(_read, read);
+        internal void StartRead(BrowserController controller)
+        {
+            if (_read != null || Entry.IsCloudPlaceholder || Entry.IsFolderShortcut) return;
+            _read = FolderPrefetch.Start(Entry.NavigablePath, controller._preferences);
+            Preparation = controller.PrepareHoverPanelAsync(this, _read);
+        }
+        internal FolderPrefetch? TakeRead()
+        {
+            var read = _read;
+            _read = null;
+            Preparation = null;
+            return read;
+        }
+        internal void DiscardPanel()
+        {
+            var panel = Prepared;
+            Prepared = null;
+            panel?.ForceCloseImmediately();
+        }
+        internal void CancelRead()
+        {
+            TakeRead()?.Cancel();
+            DiscardPanel();
+        }
     }
     private sealed record ViewSnapshot(LevelState State, ScreenRect Bounds, ScreenRect SourceRow, ExpandDirection ActualDirection);
     internal BrowserController(Preferences preferences)
@@ -184,7 +230,7 @@ internal sealed partial class BrowserController : IDisposable
         _hooks = new InputHooks(MouseInput, HandleGlobalKeyDown, () => _windows.Count > 0 || _hold != null || _headerDrag != null || _pendingDesktopPress != null);
         _watchdogLastCursor = Native.Cursor();
         _lastTickAt = Environment.TickCount64;
-        _timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(50) };
+        _timer = new DispatcherTimer(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(16) };
         _timer.Tick += Tick; _timer.Start();
         _diagnosticTimer.Tick += (_, _) =>
         {
@@ -313,8 +359,12 @@ internal sealed partial class BrowserController : IDisposable
                 return;
             }
         }
-        long since = _candidate is { } old && old.Parent == parent && FileOperations.Same(old.Entry.FullPath, entry.FullPath) ? old.Since : Environment.TickCount64;
-        _candidate = new(parent, entry, anchor, since);
+        if (_candidate is { } old && old.Parent == parent && ReferenceEquals(old.Entry, entry))
+        {
+            old.Anchor = anchor;
+            return;
+        }
+        _candidate = new(parent, entry, anchor, Environment.TickCount64);
     }
     internal void CancelCandidate(PanelWindow parent)
     {
@@ -490,6 +540,7 @@ internal sealed partial class BrowserController : IDisposable
         _lastOpenedAt = Environment.TickCount64;
         RememberRootPath(path);
         var result = _session.VisitRoot(path);
+        long openedAt = gestureId != 0 ? Stopwatch.GetTimestamp() : 0;
         if (gestureId != 0) Paths.TraceInput($"Gesture {gestureId}: open root ({result}).");
         if (result != RootVisit.Fresh && _windows.Count > 0) _windows[0].DesktopGestureId = gestureId;
         _rootAnchor = anchor;
@@ -547,7 +598,11 @@ internal sealed partial class BrowserController : IDisposable
         // Set the new HWND's bounds before the first show so it never opens under the pointer at a default position.
         if (result == RootVisit.Fresh)
         {
+            long beforeShow = gestureId != 0 ? Stopwatch.GetTimestamp() : 0;
             _windows[0].Reveal();
+            _rootShown = true;
+            if (gestureId != 0)
+                Paths.TraceInput($"Gesture {gestureId}: standby={_windows[0].FromStandby}, prepareMs={Stopwatch.GetElapsedTime(openedAt, beforeShow).TotalMilliseconds:F1}, revealMs={Stopwatch.GetElapsedTime(beforeShow).TotalMilliseconds:F1}.");
             RefreshPanelBoundsCache();
         }
         SyncTopmost();
@@ -563,11 +618,11 @@ internal sealed partial class BrowserController : IDisposable
         Report(I18n.T("status.expandedFirst")); SaveDiagnostics();
     }
 
-    internal void OpenChild(PanelWindow parent, string path, ScreenRect anchor, ExpandDirection direction, bool manual, string? sourceEntryPath = null, FolderPrefetch? prefetched = null)
+    internal void OpenChild(PanelWindow parent, string path, ScreenRect anchor, ExpandDirection direction, bool manual, string? sourceEntryPath = null, FolderPrefetch? prefetched = null, PanelWindow? preparedChild = null)
     {
-        if (_busy || !AccessPolicy.Allows(path) || !Directory.Exists(path)) { prefetched?.Cancel(); return; }
+        if (_busy || !AccessPolicy.Allows(path) || !Directory.Exists(path)) { prefetched?.Cancel(); preparedChild?.ForceCloseImmediately(); return; }
         int parentIndex = _windows.IndexOf(parent);
-        if (parentIndex < 0 || !parent.IsVisible) { prefetched?.Cancel(); return; }
+        if (parentIndex < 0 || !parent.IsVisible) { prefetched?.Cancel(); preparedChild?.ForceCloseImmediately(); return; }
         _candidate = null;
         _leaveSince = 0;
         _lastOpenedAt = Environment.TickCount64;
@@ -575,16 +630,17 @@ internal sealed partial class BrowserController : IDisposable
         int index = parentIndex + 1;
         if (changed)
         {
-            if (prefetched == null && !_checking) prefetched = FolderPrefetch.Start(path, _preferences);
+            if (prefetched == null && (!_checking || _checkingStandby)) prefetched = FolderPrefetch.Start(path, _preferences);
             if (_previewOwner != null && _windows.IndexOf(_previewOwner) >= index) ClosePreview();
             CloseWindowsFrom(index);
-            _windows.Add(CreateWindow(index, prefetched, initiallyElevated: true)); _windows[index].SourceRow = anchor;
+            _windows.Add(CreateWindow(index, prefetched, initiallyElevated: true, preparedChild)); _windows[index].SourceRow = anchor;
             PlaceWindow(index, _session.Levels[index].Direction, _session.Levels[index].ManualDirection);
             _windows[index].Reveal();
         }
         else
         {
             prefetched?.Cancel();
+            preparedChild?.ForceCloseImmediately();
             bool anchorChanged = _windows[index].SourceRow != anchor;
             _windows[index].SourceRow = anchor;
             if (manual || anchorChanged) PlaceWindow(index, _session.Levels[index].Direction, _session.Levels[index].ManualDirection);
@@ -654,9 +710,30 @@ internal sealed partial class BrowserController : IDisposable
         foreach (var window in _windows) window.SetElevated(ReferenceEquals(window, active));
     }
 
-    private PanelWindow CreateWindow(int index, FolderPrefetch? prefetched = null, bool initiallyElevated = false)
+    private PanelWindow CreateWindow(int index, FolderPrefetch? prefetched = null, bool initiallyElevated = false, PanelWindow? preparedChild = null)
     {
-        var window = new PanelWindow(this, _preferences, index, _session.Levels[index], prefetched, initiallyElevated);
+        PanelWindow? window = null;
+        var prepared = index == 0 && initiallyElevated && StandbyEnabled ? _standbyRoot : preparedChild;
+        if (prepared != null)
+        {
+            if (index == 0) _standbyRoot = null;
+            try
+            {
+                prepared.BindPreparedPanel(_session.Levels[index], prefetched);
+                window = prepared;
+            }
+            catch (Exception error)
+            {
+                prepared.ForceCloseImmediately();
+                Paths.Log("Panel activation: " + error.Message);
+            }
+        }
+        window ??= new PanelWindow(this, _preferences, index, _session.Levels[index], prefetched, initiallyElevated);
+        if (index == 0)
+        {
+            window.Closed -= RootClosed;
+            window.Closed += RootClosed;
+        }
         window.SetPinnedVisual(_pinMode);
         return window;
     }
@@ -885,12 +962,14 @@ internal sealed partial class BrowserController : IDisposable
         _diagnosticTimer.Stop();
         _saveRootTimer.Stop();
         _hooks.Dispose();
+        _candidate = null;
         _hold?.Prefetch?.Cancel();
         _hold = null;
         _headerDrag = null;
         CloseHint();
         _hintPool?.DisposeWindow();
         _hintPool = null;
+        DiscardStandby();
         ClosePreview();
         CloseAllPinnedPreviews();
         _desktopTip?.Close();

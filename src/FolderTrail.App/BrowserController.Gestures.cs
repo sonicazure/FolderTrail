@@ -101,11 +101,7 @@ internal sealed partial class BrowserController
             {
                 if (_disposed || _checking) return;
                 EnsureHint().WarmUp();
-                Application.Current?.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
-                {
-                    if (_disposed || _checking) return;
-                    PanelWindow.WarmUpRenderPipeline();
-                }));
+                QueueRootWarmup();
             }));
         }));
     }
@@ -129,6 +125,7 @@ internal sealed partial class BrowserController
         NotifyGestureActivity(true);
         _hint = EnsureHint();
         _hint.BeginGesture(!_checking, _preferences.GestureStyle, _preferences.GestureTone, visualAnchor, origin, hold.Last, null, snap: false);
+        PrepareGestureRoot(hold);
         if (_checking) Native.SendToBack(new WindowInteropHelper(_hint).Handle);
         Report(I18n.T("status.dragPrompt")); UpdateHold(hold.Last);
     }
@@ -198,6 +195,7 @@ internal sealed partial class BrowserController
             else
             {
                 hold.Prefetch?.Cancel();
+                if (hold.Parent == null) _standbyRoot?.PrepareRootTitle("");
                 if (hold.DesktopGeneration != 0) Paths.TraceInput($"Gesture {hold.DesktopGeneration}: released without a direction.");
                 Report(I18n.T("status.dragCancelledNoDir"));
             }
@@ -305,6 +303,7 @@ internal sealed partial class BrowserController
     {
         _holdFinishQueued = false;
         var hold = _hold; _hold = null; hold?.Prefetch?.Cancel(); CloseHint();
+        if (hold is { Parent: null, Armed: true }) _standbyRoot?.PrepareRootTitle("");
         if (hold?.Parent != null) Mouse.Capture(null);
         if (_swallowedDesktopRightDown || _swallowedDesktopMiddleDown) _suppressSyntheticClickOnRelease = true;
         if (hold is { Armed: true })
@@ -317,6 +316,13 @@ internal sealed partial class BrowserController
     }
     private void CloseHint()
     {
+        // FinishHold consumes the staged rows synchronously. If the gesture was
+        // cancelled instead, release the snapshot before returning to standby.
+        if (_standbyRoot is { FilteredCount: > 0 } standby)
+            standby.Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+            {
+                if (_hold == null && ReferenceEquals(_standbyRoot, standby)) standby.ClearStagedRows();
+            }));
         _hint?.HideGesture();
         _hint = null;
         NotifyGestureActivity(false);

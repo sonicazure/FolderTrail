@@ -21,20 +21,24 @@ internal sealed partial class PanelWindow
 {
     private async Task ShowLoadingMessageIfSlowAsync()
     {
+        var state = State;
         await Task.Delay(LoadingMessageDelayMilliseconds);
-        if (_closed || _retiring || !_readingInitialEntries) return;
+        if (!ReferenceEquals(state, State) || _closed || _retiring || !_readingInitialEntries) return;
         _count.Text = I18n.T("panel.loading");
         _count.Visibility = Visibility.Visible;
     }
 
     private double CalculateNaturalHeight(int entryCount)
     {
+        // Exact per-row height matching PanelStyles.Row:
+        // List: 31 MinHeight + 3 vertical margin = 34; Grid: 76 Height + 3 vertical margin = 79.
+        // Plus symmetric _list.Padding (8 top + 8 bottom = 16) + 2px hairline allowance = 18.
         double body = entryCount == 0
-            ? 96
+            ? 88
             : _preferences.Grid
                 ? Math.Ceiling(entryCount / (double)_preferences.GridColumns) * 80
-                : entryCount * 35;
-        return Math.Min(_preferences.PanelMaxHeight, TabHeight + FooterHeight + body + 16) + 2 * ShadowMargin;
+                : entryCount * 34;
+        return Math.Min(_preferences.PanelMaxHeight, TabHeight + FooterHeight + body + 18) + 2 * ShadowMargin;
     }
 
     private void RestoreSelection(List<FileEntry> entries, string[] paths)
@@ -55,7 +59,8 @@ internal sealed partial class PanelWindow
         _applyingEntries = true;
         try
         {
-            _list.ItemsSource = visibleEntries;
+            if (!ReferenceEquals(_list.ItemsSource, visibleEntries)) _list.ItemsSource = visibleEntries;
+            _appliedFilterQuery = _filterQuery;
             EntryCount = entries.Count;
             RestoreSelection(visibleEntries, selected);
         }
@@ -80,7 +85,7 @@ internal sealed partial class PanelWindow
 
     internal async Task ReloadAsync()
     {
-        if (_closed || _retiring) return;
+        if (_closed || _retiring || _standby) return;
         if ((_controller.InteractionPaused || !IsVisible) && _list.ItemsSource != null) { _refreshPending = true; return; }
         if (_loading) { _refreshPending = true; return; }
         _refreshPending = false; _refreshSince = 0;
@@ -152,14 +157,17 @@ internal sealed partial class PanelWindow
                 if (_closed || _retiring) return;
                 if (!initial) _list.UpdateLayout();
                 FindScroll()?.ScrollToVerticalOffset(offset);
-                UpdateBranchHighlight();
             }, DispatcherPriority.Loaded, token);
             if (!_closed && !_retiring)
             {
                 if (initial)
                 {
                     ShowDirectoryContent(animate: true);
-                    _ = Dispatcher.BeginInvoke(new Action(OnRevealSettled), DispatcherPriority.Background);
+                    var state = State;
+                    _ = Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        if (ReferenceEquals(state, State)) OnRevealSettled();
+                    }), DispatcherPriority.Background);
                     if (readStartedAt != 0)
                         Paths.TraceInput($"Gesture {DesktopGestureId}: rows shown, readMs={readFinishedAt - readStartedAt}, layoutMs={Environment.TickCount64 - layoutStartedAt}, entries={entries.Count}.");
                 }
@@ -200,7 +208,7 @@ internal sealed partial class PanelWindow
     {
         CancelIconLoading();
         _exactIconsFinished.TrySetResult();
-        if (!entries.Any(entry => entry.NeedsExactIcon)) return;
+        if (!entries.Any(entry => entry.NeedsIconUpdate)) return;
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _exactIconsFinished = done;
         _deferredExactIconsTcs = done;
@@ -213,7 +221,7 @@ internal sealed partial class PanelWindow
             CancelIconLoading();
             _exactIconsFinished.TrySetResult();
         }
-        var targets = entries.Where(entry => entry.NeedsExactIcon).ToArray();
+        var targets = entries.Where(entry => entry.NeedsIconUpdate).ToArray();
         if (targets.Length == 0) { existingDone?.TrySetResult(); return; }
         var done = existingDone ?? new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _exactIconsFinished = done;
@@ -226,12 +234,21 @@ internal sealed partial class PanelWindow
         var token = cts.Token;
         try
         {
+            int updated = 0;
             foreach (var entry in targets)
             {
+                if (++updated % 128 == 0) await Dispatcher.Yield(DispatcherPriority.Background);
                 if (_closed || _retiring || token.IsCancellationRequested) break;
-                var exact = await ShellIcons.ForExactAsync(entry.FullPath, entry.Modified, token);
-                if (exact != null && !_closed && !_retiring && !token.IsCancellationRequested)
-                    entry.Icon = exact;
+                ImageSource? icon;
+                if (entry.NeedsTypeIcon)
+                {
+                    // Resolve once per unknown extension, using only a synthetic name.
+                    if (!ShellIcons.TryGetFileIcon(entry.FullPath, out icon))
+                        icon = await Task.Run(() => ShellIcons.For(entry.FullPath, false), token);
+                }
+                else icon = await ShellIcons.ForExactAsync(entry.FullPath, entry.Modified, token);
+                if (icon != null && !_closed && !_retiring && !token.IsCancellationRequested)
+                    entry.Icon = icon;
             }
         }
         catch (OperationCanceledException) { }
@@ -259,7 +276,7 @@ internal sealed partial class PanelWindow
     }
     private void EnsureWatcherStarted()
     {
-        if (_watcherStarted || _closed || _retiring) return;
+        if (_watcherStarted || _closed || _retiring || _standby) return;
         _watcherStarted = true;
         StartWatcher();
     }
@@ -269,22 +286,34 @@ internal sealed partial class PanelWindow
         try
         {
             _watcher = new FileSystemWatcher(State.Path) { NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite, IncludeSubdirectories = false };
-            FileSystemEventHandler changed = (_, _) => QueueRefresh(); _watcher.Created += changed; _watcher.Deleted += changed; _watcher.Changed += changed;
+            var owner = State;
+            FileSystemEventHandler changed = (_, _) => QueueRefresh(owner); _watcher.Created += changed; _watcher.Deleted += changed; _watcher.Changed += changed;
             _watcher.Renamed += (_, args) =>
             {
-                if (!_closed) Dispatcher.BeginInvoke(() => { if (!_closed) { var change = new ShellChange(FileAction.Rename, args.OldFullPath, args.FullPath, null, 0); _controller.ObserveRename(change); ApplyChanges([change], false); } QueueRefresh(); });
+                Dispatcher.BeginInvoke(() =>
+                {
+                    if (_closed || _retiring || !ReferenceEquals(owner, State)) return;
+                    var change = new ShellChange(FileAction.Rename, args.OldFullPath, args.FullPath, null, 0);
+                    _controller.ObserveRename(change);
+                    ApplyChanges([change], false);
+                    QueueRefresh(owner);
+                });
             };
-            _watcher.Error += (_, _) => QueueRefresh(); _watcher.EnableRaisingEvents = true;
+            _watcher.Error += (_, _) => QueueRefresh(owner); _watcher.EnableRaisingEvents = true;
         }
         catch (Exception error) { Paths.Log("Watcher: " + error.Message); }
     }
-    private void QueueRefresh()
+    private void QueueRefresh(LevelState? owner = null)
     {
-        if (_closed || _retiring || Interlocked.Exchange(ref _refreshQueued, 1) != 0) return;
+        owner ??= State;
+        // Coalesce only within a visit. A callback from a disposed watcher cannot
+        // absorb or clear the next folder's refresh when the HWND is reused.
+        if (_closed || _retiring || !ReferenceEquals(owner, State)
+            || ReferenceEquals(Interlocked.Exchange(ref _refreshQueued, owner), owner)) return;
         Dispatcher.BeginInvoke(() =>
         {
-            Interlocked.Exchange(ref _refreshQueued, 0);
-            if (_closed || _retiring) return;
+            Interlocked.CompareExchange(ref _refreshQueued, null, owner);
+            if (_closed || _retiring || !ReferenceEquals(owner, State)) return;
             _refreshPending = true;
             if (!IsVisible) return;
             long now = Environment.TickCount64;

@@ -84,6 +84,7 @@ internal sealed partial class BrowserController
     private void ReinstallHooksProactively(string reason)
     {
         if (_disposed || _checking) return;
+        QueueRootWarmup(resume: true);
         var cursor = Native.Cursor();
         _watchdogLastCursor = cursor;
         _watchdogCursorMovedAt = 0;
@@ -371,6 +372,10 @@ internal sealed partial class BrowserController
     private void Tick(object? sender, EventArgs args)
     {
         if (_disposed || _checking) return;
+        // Adaptive cadence: 16ms (~60Hz) when any panel, hover candidate, or gesture is active; 80ms when idle.
+        bool activeInteraction = _windows.Count > 0 || _hold != null || _headerDrag != null || _candidate != null || _pendingDesktopPress != null;
+        var desiredInterval = activeInteraction ? TimeSpan.FromMilliseconds(16) : TimeSpan.FromMilliseconds(80);
+        if (_timer.Interval != desiredInterval) _timer.Interval = desiredInterval;
         long now = Environment.TickCount64;
         long tickGap = _lastTickAt > 0 ? now - _lastTickAt : 0;
         _lastTickAt = now;
@@ -428,20 +433,42 @@ internal sealed partial class BrowserController
                 }
                 else if (IsShieldedByCorridor(candidate.Parent, cursor, now))
                 {
+                    candidate.CancelRead();
                     candidate.Since = now;
                 }
-                else if (now - candidate.Since >= _preferences.HoverMilliseconds)
-                {
-                    _candidate = null;
-                    if (candidate.Parent.IsVisible && candidate.Anchor.Contains(cursor))
-                        OpenChild(candidate.Parent, candidate.Entry.NavigablePath, candidate.Anchor, ExpandDirection.Right, false, candidate.Entry.FullPath);
-                }
+                else AdvanceHover(candidate, cursor, now);
             }
 
             // Optional auto-hide (off by default; user-configurable in Settings).
             EvaluateAutoHideAt(cursor, now);
         }
         catch (Exception error) { Paths.Log("Polling: " + error); Report(I18n.T("status.expandFailed")); }
+    }
+
+    private void AdvanceHover(PanelCandidate candidate, ScreenPoint cursor, long now)
+    {
+        if (!ReferenceEquals(_candidate, candidate)) return;
+        if (!candidate.Parent.IsVisible || !candidate.Anchor.Contains(cursor))
+        {
+            _candidate = null;
+            return;
+        }
+        long elapsed = now - candidate.Since;
+        int dwell = _preferences.HoverMilliseconds;
+        if (elapsed < dwell)
+        {
+            // Only read after a deliberate pause. Crossing rows and scrolling don't
+            // launch a new enumeration per item. OpenChild still validates on commit.
+            if (elapsed >= Math.Max(75, dwell - Math.Min(150, dwell / 2)))
+                candidate.StartRead(this);
+            return;
+        }
+        var read = candidate.TakeRead();
+        var prepared = candidate.Prepared;
+        candidate.Prepared = null;
+        _candidate = null;
+        OpenChild(candidate.Parent, candidate.Entry.NavigablePath, candidate.Anchor, ExpandDirection.Right, false,
+            candidate.Entry.FullPath, read, prepared);
     }
 
     private nint DesktopTriggerViewAt(ScreenPoint point, bool trace)

@@ -65,9 +65,16 @@ internal sealed class GestureVisualCanvas : FrameworkElement
     private bool _running;
     private bool _demoMode;
     private bool _showFolderEmblem;
-    private long _demoStartTick;
+    private double _demoStartMs;
     private double _anchorRadius = 26;
     private Point? _drawingCenter;
+    // Reusable scratch buffers to eliminate per-frame array allocations at 120-240 Hz.
+    private readonly Point[] _arcPts = new Point[37];
+    private readonly double[] _arcHaloW = new double[37];
+    private readonly double[] _arcCoreW = new double[37];
+    private readonly Point[] _ribbonOuter = new Point[64];
+    private readonly Point[] _ribbonInner = new Point[64];
+    private readonly Point[] _haloPts = new Point[64];
 
     // Continuous unified morph targets: presence (0..1), morph (0 = hold-ready around icon, 1 = full directional gesture)
     private double _targetPresence = 1.0;
@@ -93,7 +100,7 @@ internal sealed class GestureVisualCanvas : FrameworkElement
         _toneKey = toneKey;
         _demoMode = demoMode;
         _showFolderEmblem = showFolderEmblem || demoMode;
-        _demoStartTick = Environment.TickCount64;
+        _demoStartMs = MotionEngine.NowMilliseconds;
         IsHitTestVisible = false;
         AddVisualChild(_frame);
         Unloaded += (_, _) => StopLoop();
@@ -200,11 +207,11 @@ internal sealed class GestureVisualCanvas : FrameworkElement
     {
         if (args is not RenderingEventArgs frame || _lastFrameTime == frame.RenderingTime) return;
         double dt = _lastFrameTime is { } previous
-            ? Math.Clamp((frame.RenderingTime - previous).TotalSeconds * 60, 0.25, 2.5)
+            ? Math.Clamp((frame.RenderingTime - previous).TotalSeconds * 60, 0.08, 2.5)
             : 1;
         _lastFrameTime = frame.RenderingTime;
 
-        if (_demoMode) UpdateDemoTarget(Environment.TickCount64);
+        if (_demoMode) UpdateDemoTarget(MotionEngine.NowMilliseconds);
 
         _presence += (_targetPresence - _presence) * System.Math.Min(1.0, 0.34 * dt);
 
@@ -252,10 +259,10 @@ internal sealed class GestureVisualCanvas : FrameworkElement
         DrawFrame(drawing);
     }
 
-    private void UpdateDemoTarget(long now)
+    private void UpdateDemoTarget(double now)
     {
         const double cycle = 7400.0;
-        double t = ((now - _demoStartTick) % cycle) / cycle;
+        double t = ((now - _demoStartMs) % cycle) / cycle;
         if (t < 0.24)
         {
             _targetPresence = System.Math.Min(1.0, t / 0.06);
@@ -332,7 +339,7 @@ internal sealed class GestureVisualCanvas : FrameworkElement
         if (_presence <= 0.01) return;
 
         double m = System.Math.Clamp(_morph, 0.0, 1.0);
-        long now = Environment.TickCount64;
+        double now = MotionEngine.NowMilliseconds;
 
         dc.PushOpacity(System.Math.Clamp(_presence, 0.0, 1.0));
         switch (_styleKey)
@@ -366,11 +373,11 @@ internal sealed class GestureVisualCanvas : FrameworkElement
         dc.DrawRoundedRectangle(front, null, new Rect(cx - 12, cy - 4, 24, 12), 3, 3);
     }
 
-    private static StreamGeometry BuildTaperedRibbon(Point[] centers, double[] halfWidths)
+    private StreamGeometry BuildTaperedRibbon(Point[] centers, double[] halfWidths, int n = -1)
     {
-        int n = centers.Length;
-        var outer = new Point[n];
-        var inner = new Point[n];
+        if (n < 0) n = centers.Length;
+        var outer = n <= _ribbonOuter.Length ? _ribbonOuter : new Point[n];
+        var inner = n <= _ribbonInner.Length ? _ribbonInner : new Point[n];
         for (int i = 0; i < n; i++)
         {
             var prev = centers[System.Math.Max(0, i - 1)];
@@ -424,7 +431,7 @@ internal sealed class GestureVisualCanvas : FrameworkElement
     // -------------------------------------------------------------------------
     // 1. 星轨弦弧（默认）：双瓣星弧公转 + 四向菱星 -> 双弧旋汇合璧成月牙弦弧
     // -------------------------------------------------------------------------
-    private void DrawUnifiedOrbitalArc(DrawingContext dc, double cx, double cy, double m, GestureColors colors, long now)
+    private void DrawUnifiedOrbitalArc(DrawingContext dc, double cx, double cy, double m, GestureColors colors, double now)
     {
         double orbitSpin = now * 0.0015;
         double baseR = _anchorRadius + 4.0 + m * 10.0;
@@ -437,9 +444,9 @@ internal sealed class GestureVisualCanvas : FrameworkElement
         void DrawArcWing(double centerAngle, double alphaScale, double bulge)
         {
             const int n = 37;
-            var pts = new Point[n];
-            var haloW = new double[n];
-            var coreW = new double[n];
+            var pts = _arcPts;
+            var haloW = _arcHaloW;
+            var coreW = _arcCoreW;
             for (int i = 0; i < n; i++)
             {
                 double u = -1.0 + (2.0 * i) / (n - 1);
@@ -451,10 +458,10 @@ internal sealed class GestureVisualCanvas : FrameworkElement
                 haloW[i] = (2.6 + m * 2.1) * w;
                 coreW[i] = (1.15 + m * 0.48) * w;
             }
-            var haloBrush = SymmetricFade(pts[0], pts[^1], colors.Tail, colors.Tail, colors.Mid, 0.14 * alphaScale, (0.28 + m * 0.16) * alphaScale);
-            var coreBrush = SymmetricFade(pts[0], pts[^1], colors.Tail, colors.Mid, colors.Head, (0.34 + m * 0.16) * alphaScale, (0.60 + m * 0.34) * alphaScale);
-            dc.DrawGeometry(haloBrush, null, BuildTaperedRibbon(pts, haloW));
-            dc.DrawGeometry(coreBrush, null, BuildTaperedRibbon(pts, coreW));
+            var haloBrush = SymmetricFade(pts[0], pts[n - 1], colors.Tail, colors.Tail, colors.Mid, 0.14 * alphaScale, (0.28 + m * 0.16) * alphaScale);
+            var coreBrush = SymmetricFade(pts[0], pts[n - 1], colors.Tail, colors.Mid, colors.Head, (0.34 + m * 0.16) * alphaScale, (0.60 + m * 0.34) * alphaScale);
+            dc.DrawGeometry(haloBrush, null, BuildTaperedRibbon(pts, haloW, n));
+            dc.DrawGeometry(coreBrush, null, BuildTaperedRibbon(pts, coreW, n));
         }
 
         double a1 = LerpAngle(orbitSpin, _angle, easeM);
@@ -500,7 +507,7 @@ internal sealed class GestureVisualCanvas : FrameworkElement
     // -------------------------------------------------------------------------
     // 2. 晨露琉璃：无外框！四颗微小露珠绕图标轻舞 -> 表面张力汇流成甩尾水滴
     // -------------------------------------------------------------------------
-    private void DrawUnifiedGlassDew(DrawingContext dc, double cx, double cy, double m, GestureColors colors, long now)
+    private void DrawUnifiedGlassDew(DrawingContext dc, double cx, double cy, double m, GestureColors colors, double now)
     {
         var head = new Point(cx + _hx, cy + _hy);
         var mid = new Point(cx + _mx * 0.62, cy + _my * 0.62);
@@ -620,7 +627,7 @@ internal sealed class GestureVisualCanvas : FrameworkElement
     // -------------------------------------------------------------------------
     // 3. 空心水膜（严格对称贴边游走）：紧贴方形文件夹四边的呼吸圆角水膜 -> 沿目标边对称鼓出空心水滴泡
     // -------------------------------------------------------------------------
-    private void DrawUnifiedHollowHalo(DrawingContext dc, double cx, double cy, double m, GestureColors colors, long now)
+    private void DrawUnifiedHollowHalo(DrawingContext dc, double cx, double cy, double m, GestureColors colors, double now)
     {
         double ang = _angle;
         double ux = System.Math.Cos(ang), uy = System.Math.Sin(ang);
@@ -634,7 +641,7 @@ internal sealed class GestureVisualCanvas : FrameworkElement
         double ease = m * m * (3.0 - 2.0 * m);
 
         const int n = 64;
-        var pts = new Point[n];
+        var pts = _haloPts;
         double minProj = double.PositiveInfinity, maxProj = double.NegativeInfinity;
         Point tailPt = new(cx, cy), tipPt = new(cx, cy);
 
@@ -744,7 +751,7 @@ internal sealed class GestureVisualCanvas : FrameworkElement
     // -------------------------------------------------------------------------
     // 4. 潮汐光弓（全新光汇聚渐变大光镞！）：四隅渐隐光角 -> 双角合弦张弓 + 能量汇聚光箭
     // -------------------------------------------------------------------------
-    private void DrawUnifiedTidalBow(DrawingContext dc, double cx, double cy, double m, GestureColors colors, long now)
+    private void DrawUnifiedTidalBow(DrawingContext dc, double cx, double cy, double m, GestureColors colors, double now)
     {
         double breathe = (1.0 - m) * System.Math.Sin(now * 0.005) * 1.3;
         double boxHalf = _anchorRadius + 2.5 + breathe;

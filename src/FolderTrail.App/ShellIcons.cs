@@ -46,6 +46,17 @@ internal static class ShellIcons
         return dispatcher!;
     }
 
+    internal static void WarmFileIcon()
+    {
+        // The first non-folder lookup can load Shell file association data.
+        // Use a synthetic name and SHGFI_USEFILEATTRIBUTES, with no real file access.
+        try { For("", false); }
+        catch (Exception error) { Paths.Log("File icon warm-up: " + error.Message); }
+    }
+
+    internal static bool TryGetFileIcon(string path, out ImageSource? icon)
+        => Cache.TryGetValue(Path.GetExtension(path), out icon);
+
     internal static ImageSource? For(string path, bool folder, bool folderShortcut = false)
     {
         string key = folder ? "<folder>" : folderShortcut ? "<folder-link>" : Path.GetExtension(path);

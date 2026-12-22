@@ -15,16 +15,17 @@ namespace FolderTrail;
 
 internal static class Program
 {
-    internal static string Version => typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "2.0.2";
+    internal static string Version => typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "2.1.0";
     internal static bool UiCheck => Array.IndexOf(Environment.GetCommandLineArgs(), "--ui-check") >= 0 || File.Exists(Path.Combine(Paths.Data, "ui-check.marker"));
 
     [STAThread]
     private static int Main()
     {
         string[] cliArgs = Environment.GetCommandLineArgs();
-        bool browsingCheck = Array.IndexOf(cliArgs, "--browse-check") >= 0;
+        bool speedCheck = Array.IndexOf(cliArgs, "--speed-check") >= 0;
+        bool browsingCheck = speedCheck || Array.IndexOf(cliArgs, "--browse-check") >= 0;
         bool interactionCheck = browsingCheck || Array.IndexOf(cliArgs, "--interaction-check") >= 0;
-        string reportName = browsingCheck ? "browse-checks.json" : "interaction-checks.json";
+        string reportName = speedCheck ? "speed-checks.json" : browsingCheck ? "browse-checks.json" : "interaction-checks.json";
         bool silentLaunch = Array.IndexOf(cliArgs, "--silent") >= 0;
         if (Array.IndexOf(cliArgs, "--shell-check") >= 0) return ShellChecks.Run();
         if (Array.IndexOf(cliArgs, "--folder-check") >= 0) return FolderReaderChecks.Run();
@@ -41,6 +42,15 @@ internal static class Program
         }
 
         var application = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        // Unlock WPF Timeline frame rate from its 60fps default to match native high-refresh displays (120/144/165/240 Hz).
+        try
+        {
+            int targetFps = Math.Clamp(Native.DisplayRefreshRate, 60, 240);
+            System.Windows.Media.Animation.Timeline.DesiredFrameRateProperty.OverrideMetadata(
+                typeof(System.Windows.Media.Animation.Timeline),
+                new FrameworkPropertyMetadata(targetFps));
+        }
+        catch { }
         BrowserController? controller = null;
         NativeTrayIcon? tray = null;
         TrayMenuWindow? activeTrayMenu = null;
